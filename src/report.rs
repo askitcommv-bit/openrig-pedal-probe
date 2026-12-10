@@ -7,8 +7,6 @@ use crate::flow::{Check, Finding, Session};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-pub const ISSUE_URL: &str = "https://github.com/askitcommv-bit/openrig-tonex-one/issues/32";
-
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Report {
     pub tool: String,
@@ -27,6 +25,10 @@ pub struct Report {
     pub controls: Vec<Finding>,
     pub not_me: Vec<Activity>,
     pub reference: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_hardware: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_checks: Vec<(String, String)>,
     pub flash: Option<FlashLayout>,
     pub flash_seen_before: Option<String>,
     pub notes: String,
@@ -81,6 +83,19 @@ impl Report {
                     let state = match c {
                         Check::Found => "found where OpenRig expects it",
                         Check::Different => "found somewhere else",
+                        Check::NotYet => "not tried",
+                    };
+                    (n.to_string(), state.to_string())
+                })
+                .collect(),
+            reported_hardware: s.profile.reported_hardware.iter().map(|h| (*h).to_string()).collect(),
+            reported_checks: s
+                .reported_checks()
+                .into_iter()
+                .map(|(n, c)| {
+                    let state = match c {
+                        Check::Found => "confirmed where issue #32 reported it",
+                        Check::Different => "found on different pins/ADC than reported",
                         Check::NotYet => "not tried",
                     };
                     (n.to_string(), state.to_string())
@@ -168,6 +183,18 @@ impl Report {
             let _ = writeln!(m, "\n## Reference check\n");
             for (n, st) in &self.reference {
                 let _ = writeln!(m, "- {n}: {st}");
+            }
+        }
+        if !self.reported_checks.is_empty() {
+            let _ = writeln!(m, "\n## Cross-check against issue #32 findings\n");
+            for (n, st) in &self.reported_checks {
+                let _ = writeln!(m, "- {n}: {st}");
+            }
+        }
+        if !self.reported_hardware.is_empty() {
+            let _ = writeln!(m, "\n## Known hardware baseline (issue #32)\n");
+            for h in &self.reported_hardware {
+                let _ = writeln!(m, "- {h}");
             }
         }
         if let Some(f) = &self.flash {
@@ -258,6 +285,10 @@ mod tests {
             "GPIO_AD_B1_05 (GPIO1_IO21): 2 changes",
             "Matches what was expected (reported in issue #32).",
             "**Expression pedal**: nothing detected",
+            "## Cross-check against issue #32 findings",
+            "- Footswitch B: confirmed where issue #32 reported it",
+            "## Known hardware baseline (issue #32)",
+            "MIMXRT1011DAE5A",
             "## Notes\n\nPedal on firmware 1.8",
         ] {
             assert!(md.contains(want), "missing {want:?} in\n{md}");

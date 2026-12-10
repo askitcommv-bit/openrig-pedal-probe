@@ -4,7 +4,6 @@ use crate::app::{panel, primary, secondary, ProbeApp};
 use crate::flash::FlashLayout;
 use crate::flow::{Check, ScreenAnswer, Step};
 use crate::profile;
-use crate::report::ISSUE_URL;
 use eframe::egui::{self, CornerRadius, RichText};
 use openrig_core::{theme, widgets};
 
@@ -103,22 +102,52 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
         if !app.session.profile.drive_note.is_empty() {
             muted(ui, app.session.profile.drive_note);
         }
+    } else if !app.session.profile.reported_hardware.is_empty() {
+        ui.add_space(4.0);
+        panel(ui, theme::PANEL, |ui| {
+            ui.label(RichText::new("Known so far (issue #32)").size(12.5).strong().color(theme::CYAN));
+            for h in app.session.profile.reported_hardware {
+                ui.label(RichText::new(format!("• {h}")).size(12.0).color(theme::MUTED));
+            }
+        });
     }
     ui.add_space(8.0);
     panel(ui, theme::CARD, |ui| numbered(ui, app.session.profile.boot_steps));
     ui.add_space(12.0);
     let hab = app.session.hab;
     if !app.present {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new("Waiting for the pedal in boot mode").size(14.0).color(theme::CYAN));
-        });
-        muted(ui, "Nothing after ten seconds? Unplug the power and try again, holding the switch a little longer. No driver is needed.");
+        if let Some(pid) = app.other_nxp_pid {
+            panel(ui, theme::WARN.gamma_multiply(0.12), |ui| {
+                line(
+                    ui,
+                    "●",
+                    theme::WARN,
+                    &format!(
+                        "Found an NXP chip in boot mode (USB 1FC9:{pid:04X}), which is not an i.MX RT106x (1FC9:0135)."
+                    ),
+                );
+                muted(
+                    ui,
+                    "For safety, the probe will not run on a different chip family. Please share this USB ID (1FC9:XXXX) on GitHub so we can add support for it.",
+                );
+                ui.hyperlink_to(
+                    RichText::new(app.session.profile.issue_label).size(13.0),
+                    app.session.profile.issue_url,
+                );
+            });
+            ui.add_space(6.0);
+        } else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Waiting for the pedal in boot mode").size(14.0).color(theme::CYAN));
+            });
+            muted(ui, "Nothing after ten seconds? Unplug the power and try again, holding the switch a little longer. No driver is needed.");
+        }
     } else {
-        line(ui, "✓", theme::OK, "Found a chip waiting in boot mode.");
+        line(ui, "✓", theme::OK, "Found an i.MX RT106x chip waiting in boot mode (USB 1FC9:0135).");
         match hab {
             Some(crate::sdp::HAB_OPEN) => line(ui, "✓", theme::OK, "Secure boot is open: the probe can run from RAM."),
-            Some(h) => line(ui, "✗", theme::ERR, &format!("Secure boot is closed (status {h:08X}): the pedal only runs software signed by its maker, so the probe can't run. Please mention this in issue #32: it matters.")),
+            Some(h) => line(ui, "✗", theme::ERR, &format!("Secure boot is closed (status {h:08X}): the pedal only runs software signed by its maker, so the probe can't run. Please share this on {} — it matters.", app.session.profile.issue_label)),
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -231,6 +260,10 @@ fn sanity(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
 fn controls(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
     title(ui, n, "Every control, one at a time");
     para(ui, "Click Start, then press, step on or turn one control during the five seconds. Turn knobs from one end to the other.");
+    if !app.session.profile.controls_hint.is_empty() {
+        ui.add_space(4.0);
+        muted(ui, app.session.profile.controls_hint);
+    }
     ui.add_space(12.0);
     let pending = app.session.candidate.is_some();
     if primary(ui, app.busy.is_none() && !pending, "Start (5 s)") {
@@ -285,6 +318,19 @@ fn controls(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                 Check::Found => ("✓", theme::OK, "found where OpenRig expects it"),
                 Check::Different => ("✗", theme::ERR, "found somewhere else"),
                 Check::NotYet => ("○", theme::MUTED, "not tried yet"),
+            };
+            line(ui, mark, col, &format!("{name}: {txt}"));
+        }
+    }
+    let rep_checks = app.session.reported_checks();
+    if !rep_checks.is_empty() {
+        ui.add_space(12.0);
+        widgets::section(ui, "Reported in issue #32");
+        for (name, c) in rep_checks {
+            let (mark, col, txt) = match c {
+                Check::Found => ("✓", theme::OK, "confirmed where reported"),
+                Check::Different => ("●", theme::WARN, "found on different pins/ADC"),
+                Check::NotYet => ("○", theme::MUTED, "not tested yet"),
             };
             line(ui, mark, col, &format!("{name}: {txt}"));
         }
@@ -385,11 +431,9 @@ fn report(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
             line(ui, "✓", theme::OK, &format!("Saved {} and the matching .json.", p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Attach both files to").size(13.5));
-                ui.hyperlink_to(RichText::new("issue #32 on GitHub").size(13.5), ISSUE_URL);
-                if ui.button("Open the folder").clicked() {
-                    if let Some(dir) = p.parent() {
-                        let _ = std::process::Command::new("explorer").arg(dir).spawn();
-                    }
+                ui.hyperlink_to(RichText::new(app.session.profile.issue_label).size(13.5), app.session.profile.issue_url);
+                if ui.button("Show in folder").clicked() {
+                    let _ = openrig_core::store::show_in_folder(&p);
                 }
             });
         });

@@ -15,9 +15,14 @@ pub const SDP_PID: u16 = 0x0135;
 /// ERROR_STATUS answer of a chip with secure boot (HAB) open.
 pub const HAB_OPEN: u32 = 0x5678_7856;
 
-/// Is a chip in serial-downloader mode plugged in?
+/// Is a supported i.MX RT106x chip in serial-downloader mode plugged in?
 pub fn is_present() -> bool {
     transport::is_present()
+}
+
+/// If a different NXP boot ROM (`VID 1FC9`, `PID != 0135`) is attached, returns its PID.
+pub fn other_nxp_pid() -> Option<u16> {
+    transport::other_nxp_pid()
 }
 
 /// Waits up to `timeout` for the serial downloader and opens it.

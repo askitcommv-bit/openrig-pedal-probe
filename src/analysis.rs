@@ -56,6 +56,8 @@ pub enum PinKind {
     Switch,
     /// A switch whose contact bounces (changes under 2 ms apart).
     BouncySwitch,
+    /// A short burst of serial data (e.g. a few MIDI bytes or a companion-MCU status packet).
+    SerialBurst { baud: u32 },
     /// Hundreds of changes a second with a bit time near a standard serial rate.
     Serial { baud: u32 },
     /// Hundreds of changes a second: a chip talking or a clock, not a person.
@@ -64,17 +66,25 @@ pub enum PinKind {
 
 const BAUDS: [u32; 11] = [9600, 19200, 31250, 38400, 57600, 115_200, 230_400, 250_000, 460_800, 921_600, 1_000_000];
 
+fn match_baud(min_gap_s: Option<f64>) -> Option<u32> {
+    let g = min_gap_s.filter(|g| *g > 0.0)?;
+    let f = 1.0 / g;
+    BAUDS.iter().copied().find(|b| (f / *b as f64 - 1.0).abs() < 0.05)
+}
+
 /// What a pin's changes look like, from how many there were and the shortest gap between two.
 pub fn classify(edges: u32, min_gap_s: Option<f64>, window_s: f64) -> PinKind {
     let rate = if window_s > 0.0 { edges as f64 / window_s } else { 0.0 };
     if rate > 500.0 {
-        if let Some(g) = min_gap_s.filter(|g| *g > 0.0) {
-            let f = 1.0 / g;
-            if let Some(b) = BAUDS.iter().find(|b| (f / **b as f64 - 1.0).abs() < 0.05) {
-                return PinKind::Serial { baud: *b };
-            }
+        if let Some(baud) = match_baud(min_gap_s) {
+            return PinKind::Serial { baud };
         }
         return PinKind::Fast { hz: rate / 2.0 };
+    }
+    if edges >= 8 {
+        if let Some(baud) = match_baud(min_gap_s) {
+            return PinKind::SerialBurst { baud };
+        }
     }
     match min_gap_s {
         Some(g) if g < 0.002 => PinKind::BouncySwitch,
@@ -99,6 +109,7 @@ impl PinHit {
     pub fn describe(&self) -> String {
         let lvl = |h: bool| if h { "high" } else { "low" };
         let what = match self.kind {
+            PinKind::SerialBurst { baud } => format!("serial burst, about {baud} baud ({} changes)", self.edges),
             PinKind::Serial { baud } => format!("serial data, about {baud} baud"),
             PinKind::Fast { hz } if hz >= 1000.0 => format!("fast signal, about {:.0} kHz", hz / 1000.0),
             PinKind::Fast { hz } => format!("fast signal, about {hz:.0} Hz"),
@@ -300,6 +311,8 @@ pub(crate) mod tests {
     fn classify_tells_people_from_chips() {
         assert_eq!(classify(2, Some(0.3), 3.0), PinKind::Switch);
         assert_eq!(classify(9, Some(0.000_2), 3.0), PinKind::BouncySwitch);
+        assert_eq!(classify(16, Some(1.0 / 31_250.0), 5.0), PinKind::SerialBurst { baud: 31_250 });
+        assert_eq!(classify(24, Some(1.0 / 115_200.0), 5.0), PinKind::SerialBurst { baud: 115_200 });
         assert_eq!(classify(20_000, Some(1.0 / 31_250.0), 3.0), PinKind::Serial { baud: 31_250 });
         assert_eq!(classify(20_000, Some(1.0 / 115_000.0), 3.0), PinKind::Serial { baud: 115_200 });
         assert_eq!(classify(6_000_000, Some(1e-6 / 3.3), 3.0), PinKind::Fast { hz: 1_000_000.0 });

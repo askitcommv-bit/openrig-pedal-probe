@@ -1,6 +1,12 @@
 # Changelog
 
-## v0.1.0 (not released yet)
+## v0.1.1 (2026-12-11)
+
+- **TONEX One+ discovery profile**: strictly listen-only profile (`drive_hi = 0`) for the TONEX One+ (USB-C, 3.5 mm TRS MIDI Type A, Bluetooth), with guided prompts to map the stomp switch, ALT button, TRS MIDI In, knobs, and any quiet-listen Bluetooth UART/SPI lines.
+- **Non-RT106x NXP boot ROM detector**: if a pedal enters boot mode with a different NXP USB PID (`1FC9:XXXX` other than `0135`), Pedal Probe refuses to run incompatible code and displays the detected USB ID to share on GitHub.
+- **Per-profile GitHub links**: TONEX Pedal points to issue #32, TONEX One+ points to OpenRig issues.
+
+## v0.1.0 (2026-12-10)
 
 First version: maps an i.MX RT pedal from RAM, read only.
 
@@ -8,7 +14,8 @@ First version: maps an i.MX RT pedal from RAM, read only.
 - **Quiet listen**: records what the pedal does on its own (pin levels at rest, signals from other chips), so later steps show only what you change. A stray touch is flagged and never hides a control.
 - **The screen**: asks what the screen shows while the pedal's own software is off, a first clue to how it is driven.
 - **First press**: one footswitch press checks the whole chain, against where it was reported.
-- **Every control**: press or turn one control at a time; the app shows what moved ("was that you? which control?") with the pad, the GPIO bit or ADC input, and whether it looks like a clean switch, a bouncing contact, a knob, serial data or a clock.
+- **Every control**: press or turn one control at a time; the app shows what moved ("was that you? which control?") with the pad, the GPIO bit or ADC input, and whether it looks like a clean switch, a bouncing contact, a knob, a short serial burst (such as 31,250 baud MIDI DIN or a companion-MCU packet), continuous serial data, or a clock. Keeps up to 256 edge timestamps per pin in the JSON report so serial/bus bursts can be inspected directly.
+- **TONEX Pedal baseline (issue #32)**: pre-filled with the confirmed board, codec, flash (`W25Q128JV`), Footswitch B (`GPIO_AD_B1_05`), and `EXT. CONTROL` (`GPIO_B1_09` + `ADC1_IN09`) findings, plus guided tips for mapping MIDI DIN In (`H11L1`) and checking front-panel `MIMXRT1011` activity.
 - **Flash layout**: chip ID, size, status registers, boot header, boot images and their sizes, and which 64 KB blocks are in use. The contents are never copied to the computer.
-- **Report**: Markdown and JSON with findings only, to attach to the GitHub issue.
+- **Report**: Markdown and JSON with findings only (and one-click "Show in folder" selecting the saved file), to attach to the GitHub issue.
 - **ToneX One reference mode**: runs the same steps on a pedal OpenRig already knows and checks the probe finds every control where OpenRig's firmware reads it.

@@ -10,8 +10,8 @@ use crate::worker::RunOut;
 pub const QUIET_MS: u32 = 3000;
 pub const SANITY_MS: u32 = 4000;
 pub const CONTROL_MS: u32 = 5000;
-/// Level changes kept per pin and step in the report.
-const TIMELINE_MAX: usize = 64;
+/// Level changes kept per pin and step in the report (enough to inspect MIDI or MCU packet edges).
+const TIMELINE_MAX: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -206,7 +206,6 @@ impl Session {
     fn timelines(out: &RunOut, act: &Activity) -> Vec<(usize, Vec<(f64, bool)>)> {
         act.pins
             .iter()
-            .filter(|p| p.is_switch_like())
             .map(|p| (p.pin, analysis::pin_timeline(&out.log, &out.res, p.pin, TIMELINE_MAX)))
             .collect()
     }
@@ -300,9 +299,16 @@ impl Session {
 
     /// For a reference pedal: each known control and whether the probe found it.
     pub fn reference_checks(&self) -> Vec<(&'static str, Check)> {
-        self.profile
-            .known
-            .iter()
+        self.check_list(self.profile.known)
+    }
+
+    /// For a target pedal with community-reported controls (e.g. issue #32): check which ones were confirmed.
+    pub fn reported_checks(&self) -> Vec<(&'static str, Check)> {
+        self.check_list(self.profile.reported_controls)
+    }
+
+    fn check_list(&self, list: &[crate::profile::Known]) -> Vec<(&'static str, Check)> {
+        list.iter()
             .map(|k| {
                 let named = self.findings.iter().filter(|f| f.name.eq_ignore_ascii_case(k.name)).collect::<Vec<_>>();
                 let any = self.findings.iter().any(|f| analysis::found_all(&f.activity.signals(), k.signals));
@@ -467,6 +473,43 @@ mod tests {
         r.fl_jedec = 0x0018_70EF;
         r.fl_size = 16 << 20;
         s.on_flash(&run(r));
-        assert_eq!(s.flash_seen_before().map(|x| x.0), Some(TONEX_ONE.name));
+        assert_eq!(s.flash_seen_before().map(|x| x.0), Some(TONEX_PEDAL.name));
+
+        let mut r2 = quiet_res();
+        r2.mode = abi::MODE_FLASH;
+        r2.fl_jedec = 0x0018_40EF;
+        r2.fl_size = 16 << 20;
+        s.on_flash(&run(r2));
+        assert_eq!(s.flash_seen_before().map(|x| x.1), Some("Winbond W25Q128JV-IQ (16 MB)"));
+    }
+
+    #[test]
+    fn reported_controls_and_serial_burst_timelines_are_tracked() {
+        let mut s = ready(&TONEX_PEDAL);
+        let mut r = quiet_res();
+        // EXT. CONTROL: GPIO_B1_09 (pin 57) + ADC1_IN09 (ch 9)
+        r.edges[32 + 25] = 2;
+        r.min_gap[32 + 25] = 300_000_000;
+        r.adc_min[9] = 40;
+        r.adc_max[9] = 3900;
+        s.on_control(&run(r));
+        s.confirm("EXT. CONTROL (expression / switch)");
+        let checks = s.reported_checks();
+        assert_eq!(checks[1], ("EXT. CONTROL", Check::Found));
+
+        // MIDI DIN In: short 31,250 baud burst keeps its edge timeline
+        let mut midi = quiet_res();
+        midi.edges[23] = 16;
+        midi.min_gap[23] = 600_000_000 / 31_250;
+        let log = vec![
+            crate::abi::Rec { cycles: 1000, port: 0, value: 0 },
+            crate::abi::Rec { cycles: 20_200, port: 0, value: 1 << 23 },
+        ];
+        s.on_control(&RunOut { res: midi, log });
+        s.confirm("MIDI DIN In (send MIDI)");
+        let midi_finding = s.findings.last().unwrap();
+        assert_eq!(midi_finding.timelines.len(), 1);
+        assert_eq!(midi_finding.timelines[0].0, 23);
+        assert!(!midi_finding.timelines[0].1.is_empty());
     }
 }

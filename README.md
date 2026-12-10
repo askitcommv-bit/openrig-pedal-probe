@@ -1,6 +1,6 @@
 # OpenRig Pedal Probe
 
-Helps bring [OpenRig](https://askit.fun) to new pedals built on NXP i.MX RT chips, starting with the full-size **TONEX Pedal** ([issue #32](https://github.com/askitcommv-bit/openrig-tonex-one/issues/32)).
+Helps bring [OpenRig](https://askit.fun) to new pedals built on NXP i.MX RT chips — starting with the full-size **TONEX Pedal** ([issue #32](https://github.com/askitcommv-bit/openrig-tonex-one/issues/32)) and the **TONEX One+** (3.5 mm TRS MIDI + Bluetooth).
 
 The app runs a small listen-only program from the pedal's RAM, guides you through pressing each footswitch and turning each knob, and saves a report of where every control is wired and how the flash is laid out. You attach the report to the GitHub issue; that is what OpenRig needs to support the pedal.
 

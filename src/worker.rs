@@ -17,8 +17,12 @@ pub struct RunOut {
 }
 
 pub trait Backend: Send + 'static {
-    /// Is a chip in serial-downloader mode plugged in? Called about twice a second while idle.
+    /// Is a supported i.MX RT106x chip in serial-downloader mode plugged in? Called about twice a second while idle.
     fn present(&mut self) -> bool;
+    /// If another NXP boot ROM (`VID 1FC9`, `PID != 0135`) is plugged in, returns its PID.
+    fn other_nxp_pid(&mut self) -> Option<u16> {
+        None
+    }
     /// Secure-boot (HAB) status word.
     fn hab(&mut self) -> Result<u32>;
     /// Runs the probe once and returns what it found. `progress` gets a line and, when known, how
@@ -34,6 +38,7 @@ pub enum Job {
 #[derive(Debug)]
 pub enum Event {
     Present(bool),
+    OtherNxpPid(Option<u16>),
     Progress(String, Option<f32>),
     Hab(Result<u32, String>),
     Ran(Result<Box<RunOut>, String>),
@@ -56,6 +61,7 @@ impl Worker {
                     ctx.request_repaint();
                 };
                 let mut last_present = None;
+                let mut last_other_pid = None;
                 loop {
                     match jobs.recv_timeout(Duration::from_millis(450)) {
                         Ok(Job::Hab) => send(Event::Hab(backend.hab().map_err(|e| e.to_string()))),
@@ -63,12 +69,18 @@ impl Worker {
                             let r = backend.run(&ctrl, &mut |line, frac| send(Event::Progress(line, frac)));
                             send(Event::Ran(r.map(Box::new).map_err(|e| format!("{e:#}"))));
                             last_present = None;
+                            last_other_pid = None;
                         }
                         Err(RecvTimeoutError::Timeout) => {
                             let p = backend.present();
                             if last_present != Some(p) {
                                 last_present = Some(p);
                                 send(Event::Present(p));
+                            }
+                            let other = if p { None } else { backend.other_nxp_pid() };
+                            if last_other_pid != Some(other) {
+                                last_other_pid = Some(other);
+                                send(Event::OtherNxpPid(other));
                             }
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
@@ -132,6 +144,10 @@ impl UsbBackend {
 impl Backend for UsbBackend {
     fn present(&mut self) -> bool {
         sdp::is_present()
+    }
+
+    fn other_nxp_pid(&mut self) -> Option<u16> {
+        sdp::other_nxp_pid()
     }
 
     fn hab(&mut self) -> Result<u32> {

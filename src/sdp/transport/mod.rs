@@ -12,7 +12,7 @@ pub trait HidReports {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{is_present, open, HidSdp};
+pub use windows::{is_present, open, other_nxp_pid, HidSdp};
 
 #[cfg(not(windows))]
 mod unsupported {
@@ -34,9 +34,13 @@ mod unsupported {
         false
     }
 
+    pub fn other_nxp_pid() -> Option<u16> {
+        None
+    }
+
     pub fn open() -> Option<Result<HidSdp>> {
         Some(Err(anyhow!("OpenRig Pedal Probe v0.1 runs on Windows only")))
     }
 }
 #[cfg(not(windows))]
-pub use unsupported::{is_present, open, HidSdp};
+pub use unsupported::{is_present, open, other_nxp_pid, HidSdp};

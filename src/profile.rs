@@ -40,6 +40,15 @@ pub struct Profile {
     pub control_names: &'static [&'static str],
     /// Controls OpenRig already knows: a reference run checks the probe finds each of them.
     pub known: &'static [Known],
+    /// Hardware facts already reported by the community (shown in the app & report; never drives pins).
+    pub reported_hardware: &'static [&'static str],
+    /// Controls already reported by the community (checked against findings without making this a reference profile).
+    pub reported_controls: &'static [Known],
+    /// Optional profile-specific tip shown on the Controls step.
+    pub controls_hint: &'static str,
+    /// Where to attach or post the saved report for this pedal.
+    pub issue_url: &'static str,
+    pub issue_label: &'static str,
     pub watch: [u32; 4],
     pub adc_mask: u32,
     /// Pads driven high before listening: only on a reference pedal, where OpenRig's own firmware
@@ -70,16 +79,36 @@ pub const TONEX_PEDAL: Profile = Profile {
     sanity_source: "reported in issue #32",
     has_screen: true,
     control_names: &[
-        "Footswitch A", "Footswitch B", "Footswitch C",
-        "Gain", "Volume", "Bass", "Mid", "Treble", "Presence", "Depth",
-        "Main knob", "Main knob (push)", "Button", "Expression pedal", "Ext switch",
+        "Footswitch B",
+        "EXT. CONTROL (expression / switch)",
+        "MIDI DIN In (send MIDI)",
+        "Footswitch A",
+        "Footswitch C",
+        "Gain", "Bass", "Mid", "Treble", "Volume",
+        "Model / Preset encoder", "Parameter encoder", "Alt / Parameter encoder (push)",
+        "Front-panel button",
     ],
     known: &[],
+    reported_hardware: &[
+        "Main PCB 125-202-1-12: MIMXRT1061 @ 600 MHz, 32 MB SDRAM (W9825G6KH-6), 2x 16 MB QSPI Flash (W25Q128JV)",
+        "Audio: LPI2C2 (GPIO_B0_04 / B0_05), SAI1 (GPIO_B0_13..15, B1_00..01), TI PCM1863 ADC (0x4A) + TI PCM1789 DAC (0x4C, RST GPIO_B0_00)",
+        "Front-panel PCB 125-204-1-04: NXP MIMXRT1011DAE5A + 12x 74HC595 display/LED drivers over 20-pin FFC (TP14..TP143)",
+    ],
+    reported_controls: &[
+        Known { name: "Footswitch B", signals: &[Signal::Pin(21)] },
+        Known { name: "EXT. CONTROL", signals: &[Signal::Pin(32 + 25), Signal::Adc(9)] },
+    ],
+    controls_hint: "TONEX Pedal tip: to map MIDI DIN In (H11L1), plug any MIDI controller into MIDI IN and press keys or turn a knob during a 5 s window. Also test EXT. CONTROL, Footswitches A & C, and the front knobs — any serial/SPI burst from the front-panel MIMXRT1011 is captured automatically.",
+    issue_url: "https://github.com/askitcommv-bit/openrig-tonex-one/issues/32",
+    issue_label: "issue #32 on GitHub",
     watch: WATCH_ALL,
     adc_mask: ADC_ALL,
     drive_hi: [0; 4],
     drive_note: "",
-    flash_seen: &[],
+    flash_seen: &[
+        (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
+        (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
+    ],
 };
 
 /// The ToneX One, whose wiring OpenRig's firmware already uses: running the probe on it checks
@@ -106,6 +135,11 @@ pub const TONEX_ONE: Profile = Profile {
         Known { name: "Treble", signals: &[Signal::Adc(3)] },
         Known { name: "Volume", signals: &[Signal::Adc(4)] },
     ],
+    reported_hardware: &[],
+    reported_controls: &[],
+    controls_hint: "",
+    issue_url: "https://github.com/askitcommv-bit/openrig-tonex-one/issues/32",
+    issue_label: "issue #32 on GitHub",
     watch: WATCH_ALL,
     adc_mask: ADC_ALL,
     drive_hi: [1 << 5, 0, 0, 0],
@@ -113,7 +147,50 @@ pub const TONEX_ONE: Profile = Profile {
     flash_seen: &[(0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)")],
 };
 
-pub const ALL: [&Profile; 2] = [&TONEX_PEDAL, &TONEX_ONE];
+/// The TONEX One+ (with 3.5 mm TRS MIDI and Bluetooth): strictly listen-only discovery mode.
+pub const TONEX_ONE_PLUS: Profile = Profile {
+    id: "tonex-one-plus",
+    name: "TONEX One+",
+    boot_steps: &[
+        "Unplug both the USB-C cable and the 9V power supply from the pedal.",
+        "Hold the stomp switch down and plug the USB-C cable (or 9V power + USB-C) back in.",
+        "Keep holding the stomp switch for two seconds, then let go. The lights stay off (or ALT glows blue): waiting for this app.",
+    ],
+    sanity: "Press the stomp switch once and let go.",
+    sanity_name: "Stomp switch",
+    sanity_known: &[],
+    sanity_source: "",
+    has_screen: false,
+    control_names: &[
+        "Stomp switch",
+        "ALT button",
+        "TRS MIDI In (send MIDI)",
+        "Bass",
+        "Mid",
+        "Treble",
+        "Volume",
+        "Bluetooth / extra button",
+    ],
+    known: &[],
+    reported_hardware: &[
+        "Compact micro-pedal with USB-C, 3.5 mm TRS MIDI (Type A), and a Bluetooth module",
+        "Listen-only discovery mode: drives zero pins (unlike ToneX One reference mode) and checks for an i.MX RT106x boot ROM before running",
+    ],
+    reported_controls: &[],
+    controls_hint: "TONEX One+ tip: to map 3.5 mm TRS MIDI (Type A) In, plug a MIDI controller into MIDI IN and press notes or turn a knob during a 5 s window. Quiet listen also flags any UART/SPI pins talking to the Bluetooth module. If the knobs show nothing here, they may need a power-rail enable (like ToneX One) — mark them as not detected so the report notes it.",
+    issue_url: "https://github.com/askitcommv-bit/openrig-tonex-one/issues",
+    issue_label: "OpenRig issues on GitHub",
+    watch: WATCH_ALL,
+    adc_mask: ADC_ALL,
+    drive_hi: [0; 4],
+    drive_note: "",
+    flash_seen: &[
+        (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
+        (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
+    ],
+};
+
+pub const ALL: [&Profile; 3] = [&TONEX_PEDAL, &TONEX_ONE_PLUS, &TONEX_ONE];
 
 pub fn by_id(id: &str) -> &'static Profile {
     ALL.into_iter().find(|p| p.id == id).unwrap_or(&TONEX_PEDAL)
@@ -126,7 +203,13 @@ mod tests {
     #[test]
     fn profiles_listen_on_every_known_signal_and_never_on_a_driven_pad() {
         for p in ALL {
-            for k in p.known.iter().flat_map(|k| k.signals).chain(p.sanity_known) {
+            for k in p
+                .known
+                .iter()
+                .chain(p.reported_controls.iter())
+                .flat_map(|k| k.signals)
+                .chain(p.sanity_known)
+            {
                 match *k {
                     Signal::Pin(i) => assert!(p.watch[i / 32] & (1 << (i % 32)) != 0, "{} pin {i}", p.id),
                     Signal::Adc(c) => assert!(p.adc_mask & (1 << c) != 0, "{} adc {c}", p.id),
@@ -136,5 +219,9 @@ mod tests {
             assert_eq!(by_id(p.id).id, p.id);
         }
         assert_eq!(by_id("nope").id, TONEX_PEDAL.id);
+        assert_eq!(by_id("tonex-one-plus").id, TONEX_ONE_PLUS.id);
+        assert!(!TONEX_ONE_PLUS.is_reference());
+        assert_eq!(TONEX_ONE_PLUS.drive_hi, [0; 4]);
+        assert!(!TONEX_ONE_PLUS.has_screen);
     }
 }

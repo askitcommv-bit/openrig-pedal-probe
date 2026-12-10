@@ -26,7 +26,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-fn find_sdp_device_path() -> Option<Vec<u16>> {
+/// Finds an NXP HID boot ROM device (`VID = 1FC9`): returns `(matching_path, other_nxp_pid)`.
+fn scan_nxp_hid() -> (Option<Vec<u16>>, Option<u16>) {
     unsafe {
         let mut hid_guid: GUID = std::mem::zeroed();
         HidD_GetHidGuid(&mut hid_guid);
@@ -38,10 +39,11 @@ fn find_sdp_device_path() -> Option<Vec<u16>> {
             DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
         );
         if dev_info == INVALID_HANDLE_VALUE as isize {
-            return None;
+            return (None, None);
         }
 
         let mut found = None;
+        let mut other_pid = None;
         let mut idx: u32 = 0;
         loop {
             let mut if_data: SP_DEVICE_INTERFACE_DATA = std::mem::zeroed();
@@ -105,15 +107,23 @@ fn find_sdp_device_path() -> Option<Vec<u16>> {
             let ok = HidD_GetAttributes(h, &mut attrs) != 0;
             CloseHandle(h);
 
-            if ok && attrs.VendorID == SDP_VID && attrs.ProductID == SDP_PID {
-                found = Some(path);
-                break;
+            if ok && attrs.VendorID == SDP_VID {
+                if attrs.ProductID == SDP_PID {
+                    found = Some(path);
+                    break;
+                } else if other_pid.is_none() {
+                    other_pid = Some(attrs.ProductID);
+                }
             }
         }
 
         SetupDiDestroyDeviceInfoList(dev_info);
-        found
+        (found, other_pid)
     }
+}
+
+fn find_sdp_device_path() -> Option<Vec<u16>> {
+    scan_nxp_hid().0
 }
 
 pub struct HidSdp {
@@ -148,7 +158,7 @@ impl HidSdp {
             );
             if handle == INVALID_HANDLE_VALUE {
                 let err = GetLastError();
-                bail!("Failed to open ToneX One SDP HID device (Win32 error {err})");
+                bail!("Failed to open SDP HID device (Win32 error {err})");
             }
 
             let mut ppd: isize = 0;
@@ -266,9 +276,20 @@ impl HidReports for HidSdp {
     }
 }
 
-/// Whether a chip in serial-downloader mode is plugged in.
+/// Whether an i.MX RT106x chip in serial-downloader mode is plugged in.
 pub fn is_present() -> bool {
     find_sdp_device_path().is_some()
+}
+
+/// Returns the PID of another NXP HID boot ROM device (`VID 1FC9`, `PID != 0135`) if one is
+/// attached without an i.MX RT106x — so we never jump incompatible code and can report the chip ID.
+pub fn other_nxp_pid() -> Option<u16> {
+    let (rt106x, other) = scan_nxp_hid();
+    if rt106x.is_some() {
+        None
+    } else {
+        other
+    }
 }
 
 /// `None` while no loader is plugged in; otherwise the result of opening it.

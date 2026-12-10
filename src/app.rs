@@ -25,6 +25,7 @@ pub struct ProbeApp {
     worker: Worker,
     pub demo: bool,
     pub present: bool,
+    pub other_nxp_pid: Option<u16>,
     hab_asked: bool,
     pub busy: Option<Busy>,
     pub error: Option<String>,
@@ -109,6 +110,9 @@ impl ProbeApp {
                 if !p {
                     self.hab_asked = false;
                 }
+            }
+            Event::OtherNxpPid(pid) => {
+                self.other_nxp_pid = pid;
             }
             Event::Hab(Ok(h)) => self.session.hab = Some(h),
             Event::Hab(Err(e)) => self.error = Some(format!("The pedal didn't answer: {e}")),
@@ -322,6 +326,7 @@ impl RigModule for ProbeApp {
             worker: Worker::spawn(backend, cc.egui_ctx.clone()),
             demo: demo_env.is_some(),
             present: false,
+            other_nxp_pid: None,
             hab_asked: scene.is_some(),
             busy: None,
             error: None,
