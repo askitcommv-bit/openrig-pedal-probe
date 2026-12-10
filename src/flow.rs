@@ -1,0 +1,472 @@
+//! The guided session: which step comes next, what each probe run found, and what the user said
+//! about it. No drawing and no USB here, so all of it is testable.
+
+use crate::abi::{self, Ctrl};
+use crate::analysis::{self, Activity, Baseline};
+use crate::flash::FlashLayout;
+use crate::profile::Profile;
+use crate::worker::RunOut;
+
+pub const QUIET_MS: u32 = 3000;
+pub const SANITY_MS: u32 = 4000;
+pub const CONTROL_MS: u32 = 5000;
+/// Level changes kept per pin and step in the report.
+const TIMELINE_MAX: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Connect,
+    Quiet,
+    Screen,
+    Sanity,
+    Controls,
+    Flash,
+    Report,
+}
+
+impl Step {
+    pub fn title(self) -> &'static str {
+        match self {
+            Step::Connect => "Boot mode",
+            Step::Quiet => "Quiet listen",
+            Step::Screen => "The screen",
+            Step::Sanity => "First press",
+            Step::Controls => "Every control",
+            Step::Flash => "Flash layout",
+            Step::Report => "Report",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ScreenAnswer {
+    Dark,
+    LitBlank,
+    ShowsImage,
+    Other(String),
+}
+
+impl ScreenAnswer {
+    pub fn label(&self) -> String {
+        match self {
+            ScreenAnswer::Dark => "Dark, no light at all".into(),
+            ScreenAnswer::LitBlank => "Lit (backlight on) but blank".into(),
+            ScreenAnswer::ShowsImage => "Still shows an image or text".into(),
+            ScreenAnswer::Other(s) => format!("Other: {s}"),
+        }
+    }
+}
+
+/// A control the user named, with what the probe saw when they used it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Finding {
+    pub name: String,
+    /// False when nothing showed up for it (the control may need power the pedal's firmware
+    /// switches on).
+    pub detected: bool,
+    pub activity: Activity,
+    /// Level changes of each pin: (pin index, [(ms, high)]).
+    pub timelines: Vec<(usize, Vec<(f64, bool)>)>,
+}
+
+/// A capture waiting for "was that you?".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub activity: Activity,
+    pub timelines: Vec<(usize, Vec<(f64, bool)>)>,
+}
+
+/// The state of a known control in a reference run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    NotYet,
+    Found,
+    /// Named, but on other signals than expected.
+    Different,
+}
+
+pub struct Session {
+    pub profile: &'static Profile,
+    pub step: Step,
+    pub hab: Option<u32>,
+    pub cpu_hz: Option<u32>,
+    pub probe_fw: Option<u32>,
+    pub sample_rate: Option<f64>,
+    pub baseline: Option<Baseline>,
+    /// What moved on its own during the quiet listen.
+    pub quiet: Option<Activity>,
+    pub screen: Option<ScreenAnswer>,
+    pub sanity: Option<Activity>,
+    pub candidate: Option<Candidate>,
+    pub findings: Vec<Finding>,
+    /// Captures the user said weren't them.
+    pub not_me: Vec<Activity>,
+    pub flash: Option<FlashLayout>,
+    pub notes: String,
+    /// A run found the watchdog locked, so a hang would have needed a power cycle.
+    pub no_watchdog: bool,
+    seq: u32,
+}
+
+impl Session {
+    pub fn new(profile: &'static Profile, seq_start: u32) -> Session {
+        Session {
+            profile,
+            step: Step::Connect,
+            hab: None,
+            cpu_hz: None,
+            probe_fw: None,
+            sample_rate: None,
+            baseline: None,
+            quiet: None,
+            screen: None,
+            sanity: None,
+            candidate: None,
+            findings: Vec::new(),
+            not_me: Vec::new(),
+            flash: None,
+            notes: String::new(),
+            no_watchdog: false,
+            seq: seq_start,
+        }
+    }
+
+    pub fn steps(&self) -> Vec<Step> {
+        let mut s = vec![Step::Connect, Step::Quiet];
+        if self.profile.has_screen {
+            s.push(Step::Screen);
+        }
+        s.extend([Step::Sanity, Step::Controls, Step::Flash, Step::Report]);
+        s
+    }
+
+    pub fn done(&self, step: Step) -> bool {
+        match step {
+            Step::Connect => self.hab == Some(crate::sdp::HAB_OPEN),
+            Step::Quiet => self.baseline.is_some(),
+            Step::Screen => self.screen.is_some(),
+            Step::Sanity => self.sanity.as_ref().is_some_and(|a| !a.is_empty()),
+            Step::Controls => !self.findings.is_empty(),
+            Step::Flash => self.flash.is_some(),
+            Step::Report => false,
+        }
+    }
+
+    /// A step can be opened once the pedal is ready and, for anything that compares against it,
+    /// the quiet listen is done.
+    pub fn can_open(&self, step: Step) -> bool {
+        match step {
+            Step::Connect => true,
+            Step::Quiet | Step::Flash => self.done(Step::Connect),
+            Step::Report => self.done(Step::Quiet) || self.done(Step::Flash),
+            _ => self.done(Step::Connect) && self.done(Step::Quiet),
+        }
+    }
+
+    /// The step after `step` in this profile.
+    pub fn next_after(&self, step: Step) -> Step {
+        let s = self.steps();
+        let i = s.iter().position(|x| *x == step).unwrap_or(0);
+        s[(i + 1).min(s.len() - 1)]
+    }
+
+    pub fn advance(&mut self) {
+        self.step = self.next_after(self.step);
+    }
+
+    fn next_seq(&mut self) -> u32 {
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
+    }
+
+    pub fn listen_ctrl(&mut self, window_ms: u32) -> Ctrl {
+        Ctrl {
+            mode: abi::MODE_LISTEN,
+            window_ms,
+            watch: self.profile.watch,
+            adc_mask: self.profile.adc_mask,
+            drive_hi: self.profile.drive_hi,
+            seq: self.next_seq(),
+        }
+    }
+
+    pub fn flash_ctrl(&mut self) -> Ctrl {
+        Ctrl { mode: abi::MODE_FLASH, seq: self.next_seq(), ..Ctrl::default() }
+    }
+
+    fn note_run(&mut self, out: &RunOut) {
+        self.cpu_hz = Some(out.res.cpu_hz);
+        self.probe_fw = Some(out.res.fw_version);
+        self.no_watchdog |= out.res.status & abi::ST_NO_WATCHDOG != 0;
+        if out.res.mode == abi::MODE_LISTEN {
+            self.sample_rate = Some(out.res.sample_rate());
+        }
+    }
+
+    fn timelines(out: &RunOut, act: &Activity) -> Vec<(usize, Vec<(f64, bool)>)> {
+        act.pins
+            .iter()
+            .filter(|p| p.is_switch_like())
+            .map(|p| (p.pin, analysis::pin_timeline(&out.log, &out.res, p.pin, TIMELINE_MAX)))
+            .collect()
+    }
+
+    pub fn on_quiet(&mut self, out: &RunOut) {
+        self.note_run(out);
+        let base = Baseline::from_res(&out.res, self.profile.watch);
+        let empty = Baseline { watch: self.profile.watch, ..Baseline::default() };
+        let mut quiet = Activity::diff(&out.res, &empty);
+        quiet.adcs.clear(); // knob levels at rest aren't activity
+        self.quiet = Some(quiet);
+        self.baseline = Some(base);
+    }
+
+    fn diff(&self, out: &RunOut) -> Activity {
+        let base = self.baseline.clone().unwrap_or_else(|| Baseline { watch: self.profile.watch, ..Baseline::default() });
+        Activity::diff(&out.res, &base)
+    }
+
+    pub fn on_sanity(&mut self, out: &RunOut) {
+        self.note_run(out);
+        let act = self.diff(out);
+        // A sanity press that worked is also the first named control.
+        if !act.is_empty() {
+            let name = self.profile.sanity_name;
+            let timelines = Self::timelines(out, &act);
+            self.findings.retain(|f| f.name != name);
+            self.findings.push(Finding { name: name.into(), detected: true, activity: act.clone(), timelines });
+        }
+        self.sanity = Some(act);
+    }
+
+    /// Switch-like changes during the quiet listen: someone probably touched the pedal.
+    pub fn quiet_touched(&self) -> bool {
+        self.quiet.as_ref().is_some_and(|q| q.pins.iter().any(|p| p.is_switch_like()))
+    }
+
+    /// Did the first press show up where it was expected (`None` if nothing was expected)?
+    pub fn sanity_matches(&self) -> Option<bool> {
+        let act = self.sanity.as_ref()?;
+        if self.profile.sanity_known.is_empty() {
+            return None;
+        }
+        Some(analysis::found_all(&act.signals(), self.profile.sanity_known))
+    }
+
+    pub fn on_control(&mut self, out: &RunOut) {
+        self.note_run(out);
+        let activity = self.diff(out);
+        let timelines = Self::timelines(out, &activity);
+        self.candidate = Some(Candidate { activity, timelines });
+    }
+
+    /// "Yes, that was `name`".
+    pub fn confirm(&mut self, name: &str) {
+        let name = name.trim();
+        if let Some(c) = self.candidate.take() {
+            self.findings.retain(|f| !(f.name == name && !f.detected));
+            self.findings.push(Finding { name: name.into(), detected: !c.activity.is_empty(), activity: c.activity, timelines: c.timelines });
+        }
+    }
+
+    /// "No, that wasn't me".
+    pub fn reject(&mut self) {
+        if let Some(c) = self.candidate.take() {
+            if !c.activity.is_empty() {
+                self.not_me.push(c.activity);
+            }
+        }
+    }
+
+    /// Nothing showed up for `name`: note it so the report says so.
+    pub fn not_detected(&mut self, name: &str) {
+        self.candidate = None;
+        let name = name.trim();
+        if !self.findings.iter().any(|f| f.name == name) {
+            self.findings.push(Finding { name: name.into(), detected: false, activity: Activity::default(), timelines: Vec::new() });
+        }
+    }
+
+    pub fn remove_finding(&mut self, i: usize) {
+        if i < self.findings.len() {
+            self.findings.remove(i);
+        }
+    }
+
+    pub fn on_flash(&mut self, out: &RunOut) {
+        self.note_run(out);
+        self.flash = Some(FlashLayout::from_res(&out.res));
+    }
+
+    /// For a reference pedal: each known control and whether the probe found it.
+    pub fn reference_checks(&self) -> Vec<(&'static str, Check)> {
+        self.profile
+            .known
+            .iter()
+            .map(|k| {
+                let named = self.findings.iter().filter(|f| f.name.eq_ignore_ascii_case(k.name)).collect::<Vec<_>>();
+                let any = self.findings.iter().any(|f| analysis::found_all(&f.activity.signals(), k.signals));
+                let check = if any {
+                    Check::Found
+                } else if named.iter().any(|f| f.detected) {
+                    Check::Different
+                } else {
+                    Check::NotYet
+                };
+                (k.name, check)
+            })
+            .collect()
+    }
+
+    /// Names not yet used, for the labelling box.
+    pub fn unused_names(&self) -> Vec<&'static str> {
+        self.profile
+            .control_names
+            .iter()
+            .copied()
+            .filter(|n| !self.findings.iter().any(|f| f.name.eq_ignore_ascii_case(n)))
+            .collect()
+    }
+
+    /// Does the flash match a chip already seen on this kind of pedal (or the ToneX One)?
+    pub fn flash_seen_before(&self) -> Option<(&'static str, &'static str)> {
+        let f = self.flash.as_ref()?;
+        crate::profile::ALL
+            .iter()
+            .flat_map(|p| p.flash_seen.iter().map(move |(j, n)| (p, *j, *n)))
+            .find(|(_, j, _)| *j == f.jedec)
+            .map(|(p, _, n)| (p.name, n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::tests::quiet_res;
+    use crate::profile::{TONEX_ONE, TONEX_PEDAL};
+
+    fn run(res: crate::abi::Res) -> RunOut {
+        RunOut { res, log: Vec::new() }
+    }
+
+    fn ready(profile: &'static Profile) -> Session {
+        let mut s = Session::new(profile, 100);
+        s.hab = Some(crate::sdp::HAB_OPEN);
+        s.on_quiet(&run(quiet_res()));
+        s
+    }
+
+    #[test]
+    fn steps_follow_the_profile() {
+        let s = Session::new(&TONEX_PEDAL, 0);
+        assert!(s.steps().contains(&Step::Screen));
+        let one = Session::new(&TONEX_ONE, 0);
+        assert!(!one.steps().contains(&Step::Screen));
+        assert_eq!(one.next_after(Step::Quiet), Step::Sanity);
+        assert_eq!(s.next_after(Step::Quiet), Step::Screen);
+        assert_eq!(s.next_after(Step::Report), Step::Report);
+    }
+
+    #[test]
+    fn a_touch_during_the_quiet_listen_is_flagged_but_never_hides_the_control() {
+        let mut s = Session::new(&TONEX_PEDAL, 0);
+        let mut q = quiet_res();
+        q.edges[21] = 2;
+        q.min_gap[21] = 300_000_000;
+        s.on_quiet(&run(q));
+        assert!(s.quiet_touched());
+        let mut r = quiet_res();
+        r.edges[21] = 2;
+        r.min_gap[21] = 300_000_000;
+        s.on_sanity(&run(r));
+        assert_eq!(s.sanity_matches(), Some(true));
+    }
+
+    #[test]
+    fn steps_open_in_order() {
+        let mut s = Session::new(&TONEX_PEDAL, 0);
+        assert!(!s.can_open(Step::Quiet) && !s.can_open(Step::Controls) && !s.can_open(Step::Report));
+        s.hab = Some(crate::sdp::HAB_OPEN);
+        assert!(s.can_open(Step::Quiet) && s.can_open(Step::Flash) && !s.can_open(Step::Controls));
+        s.on_quiet(&run(quiet_res()));
+        assert!(s.can_open(Step::Controls) && s.can_open(Step::Report));
+    }
+
+    #[test]
+    fn every_run_gets_its_own_number() {
+        let mut s = Session::new(&TONEX_ONE, 7);
+        let a = s.listen_ctrl(QUIET_MS);
+        let b = s.flash_ctrl();
+        assert_eq!((a.seq, b.seq), (8, 9));
+        assert_eq!(a.drive_hi, TONEX_ONE.drive_hi);
+        assert_eq!(b.mode, abi::MODE_FLASH);
+    }
+
+    #[test]
+    fn the_first_press_checks_the_expected_pins_and_names_the_control() {
+        let mut s = ready(&TONEX_ONE);
+        let mut r = quiet_res();
+        r.edges[32 + 24] = 2;
+        r.edges[4] = 2;
+        s.on_sanity(&run(r));
+        assert_eq!(s.sanity_matches(), Some(true));
+        assert_eq!(s.findings.len(), 1);
+        assert_eq!(s.findings[0].name, "Stomp switch");
+        assert_eq!(s.reference_checks()[0], ("Stomp switch", Check::Found));
+
+        let mut p = ready(&TONEX_PEDAL);
+        let mut r = quiet_res();
+        r.edges[33] = 2;
+        p.on_sanity(&run(r));
+        assert_eq!(p.sanity_matches(), Some(false), "pressed, but not where #32 said");
+        assert_eq!(p.findings[0].name, "Footswitch B");
+    }
+
+    #[test]
+    fn was_that_you_yes_no_and_nothing() {
+        let mut s = ready(&TONEX_ONE);
+        let mut r = quiet_res();
+        r.adc_min[10] = 50;
+        r.adc_max[10] = 4000;
+        s.on_control(&run(r.clone()));
+        assert!(s.candidate.is_some());
+        s.confirm(" Bass ");
+        assert_eq!((s.findings[0].name.as_str(), s.findings[0].detected), ("Bass", true));
+        assert!(s.unused_names().iter().all(|n| *n != "Bass"));
+
+        s.on_control(&run(r));
+        s.reject();
+        assert_eq!(s.not_me.len(), 1);
+
+        s.not_detected("Treble");
+        assert!(!s.findings[1].detected);
+        let checks = s.reference_checks();
+        assert_eq!(checks[2], ("Bass", Check::Found));
+        assert_eq!(checks[4], ("Treble", Check::NotYet));
+
+        s.remove_finding(0);
+        assert_eq!(s.findings.len(), 1);
+    }
+
+    #[test]
+    fn a_control_named_but_found_elsewhere_is_flagged() {
+        let mut s = ready(&TONEX_ONE);
+        let mut r = quiet_res();
+        r.adc_min[7] = 50;
+        r.adc_max[7] = 4000;
+        s.on_control(&run(r));
+        s.confirm("Mid");
+        assert_eq!(s.reference_checks()[3], ("Mid", Check::Different));
+    }
+
+    #[test]
+    fn the_flash_is_compared_with_chips_seen_before() {
+        let mut s = ready(&TONEX_PEDAL);
+        let mut r = quiet_res();
+        r.mode = abi::MODE_FLASH;
+        r.fl_jedec = 0x0018_70EF;
+        r.fl_size = 16 << 20;
+        s.on_flash(&run(r));
+        assert_eq!(s.flash_seen_before().map(|x| x.0), Some(TONEX_ONE.name));
+    }
+}

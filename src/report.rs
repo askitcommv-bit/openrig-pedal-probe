@@ -1,0 +1,273 @@
+//! The report the user attaches to the GitHub issue: findings only (pads, levels, timings, flash
+//! layout), never any of the pedal's memory contents.
+
+use crate::analysis::Activity;
+use crate::flash::FlashLayout;
+use crate::flow::{Check, Finding, Session};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+pub const ISSUE_URL: &str = "https://github.com/askitcommv-bit/openrig-tonex-one/issues/32";
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Report {
+    pub tool: String,
+    pub probe_firmware: Option<String>,
+    pub created_utc: String,
+    pub pedal: String,
+    pub profile: String,
+    pub secure_boot: String,
+    pub cpu_mhz: Option<f64>,
+    pub samples_per_s: Option<f64>,
+    pub busy_at_rest: Vec<String>,
+    /// Watched pins resting (high, low), and the raw levels of GPIO1..4.
+    pub rest: Option<(u32, u32, [u32; 4])>,
+    pub screen: Option<String>,
+    pub first_press: Option<FirstPress>,
+    pub controls: Vec<Finding>,
+    pub not_me: Vec<Activity>,
+    pub reference: Vec<(String, String)>,
+    pub flash: Option<FlashLayout>,
+    pub flash_seen_before: Option<String>,
+    pub notes: String,
+    pub watchdog: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct FirstPress {
+    pub what: String,
+    pub found: Vec<String>,
+    pub matches_expected: Option<bool>,
+    pub expected_from: String,
+}
+
+pub fn fw_version_label(v: u32) -> String {
+    format!("{}.{}.{}", v >> 16, (v >> 8) & 0xFF, v & 0xFF)
+}
+
+impl Report {
+    pub fn build(s: &Session, tool: &str, now_utc: String) -> Report {
+        Report {
+            tool: tool.into(),
+            probe_firmware: s.probe_fw.map(fw_version_label),
+            created_utc: now_utc,
+            pedal: s.profile.name.into(),
+            profile: s.profile.id.into(),
+            secure_boot: match s.hab {
+                Some(crate::sdp::HAB_OPEN) => "open (unsigned code runs from RAM)".into(),
+                Some(h) => format!("closed (status {h:08X})"),
+                None => "not checked".into(),
+            },
+            cpu_mhz: s.cpu_hz.map(|h| h as f64 / 1e6),
+            samples_per_s: s.sample_rate,
+            busy_at_rest: s.quiet.as_ref().map(|q| q.lines()).unwrap_or_default(),
+            rest: s.baseline.as_ref().map(|b| {
+                let (hi, lo) = b.rest_counts();
+                (hi, lo, b.levels)
+            }),
+            screen: s.screen.as_ref().map(|a| a.label()),
+            first_press: s.sanity.as_ref().map(|a| FirstPress {
+                what: s.profile.sanity.into(),
+                found: a.lines(),
+                matches_expected: s.sanity_matches(),
+                expected_from: s.profile.sanity_source.into(),
+            }),
+            controls: s.findings.clone(),
+            not_me: s.not_me.clone(),
+            reference: s
+                .reference_checks()
+                .into_iter()
+                .map(|(n, c)| {
+                    let state = match c {
+                        Check::Found => "found where OpenRig expects it",
+                        Check::Different => "found somewhere else",
+                        Check::NotYet => "not tried",
+                    };
+                    (n.to_string(), state.to_string())
+                })
+                .collect(),
+            flash: s.flash.clone(),
+            flash_seen_before: s.flash_seen_before().map(|(p, chip)| format!("{chip}, as on the {p}")),
+            notes: s.notes.trim().to_string(),
+            watchdog: !s.no_watchdog,
+        }
+    }
+
+    pub fn markdown(&self) -> String {
+        let mut m = String::new();
+        let _ = writeln!(m, "# OpenRig Pedal Probe report: {}\n", self.pedal);
+        let _ = writeln!(m, "- Tool: {}", self.tool);
+        if let Some(fw) = &self.probe_firmware {
+            let _ = writeln!(m, "- Probe firmware: {fw}");
+        }
+        let _ = writeln!(m, "- Created: {} UTC", self.created_utc);
+        let _ = writeln!(m, "- Secure boot: {}", self.secure_boot);
+        if let Some(mhz) = self.cpu_mhz {
+            let _ = writeln!(m, "- CPU clock in boot mode: {mhz:.0} MHz");
+        }
+        if !self.watchdog {
+            let _ = writeln!(m, "- Safety watchdog: locked by the boot ROM, so the probe ran without one");
+        }
+        if let Some(r) = self.samples_per_s {
+            let _ = writeln!(m, "- Pin reads per second: {:.1} million", r / 1e6);
+        }
+        if let Some((hi, lo, lv)) = self.rest {
+            let _ = writeln!(m, "\n## At rest\n\n{hi} pins rest high, {lo} low. GPIO1-4 levels: {:08X} {:08X} {:08X} {:08X}", lv[0], lv[1], lv[2], lv[3]);
+            if self.busy_at_rest.is_empty() {
+                let _ = writeln!(m, "\nNothing moved on its own.");
+            } else {
+                let _ = writeln!(m, "\nMoving on its own (other chips, clocks):");
+                for l in &self.busy_at_rest {
+                    let _ = writeln!(m, "- {l}");
+                }
+            }
+        }
+        if let Some(s) = &self.screen {
+            let _ = writeln!(m, "\n## Screen while the pedal waits in boot mode\n\n{s}");
+        }
+        if let Some(fp) = &self.first_press {
+            let _ = writeln!(m, "\n## First press\n\n{}", fp.what);
+            for l in &fp.found {
+                let _ = writeln!(m, "- {l}");
+            }
+            if fp.found.is_empty() {
+                let _ = writeln!(m, "- nothing detected");
+            }
+            match fp.matches_expected {
+                Some(true) => {
+                    let _ = writeln!(m, "\nMatches what was expected ({}).", fp.expected_from);
+                }
+                Some(false) => {
+                    let _ = writeln!(m, "\nNot where it was expected ({}).", fp.expected_from);
+                }
+                None => {}
+            }
+        }
+        if !self.controls.is_empty() {
+            let _ = writeln!(m, "\n## Controls\n");
+            for f in &self.controls {
+                if !f.detected {
+                    let _ = writeln!(m, "- **{}**: nothing detected", f.name);
+                    continue;
+                }
+                let _ = writeln!(m, "- **{}**", f.name);
+                for l in f.activity.lines() {
+                    let _ = writeln!(m, "  - {l}");
+                }
+            }
+        }
+        if !self.not_me.is_empty() {
+            let _ = writeln!(m, "\n## Moved without anyone touching the pedal\n");
+            for a in &self.not_me {
+                for l in a.lines() {
+                    let _ = writeln!(m, "- {l}");
+                }
+            }
+        }
+        if !self.reference.is_empty() {
+            let _ = writeln!(m, "\n## Reference check\n");
+            for (n, st) in &self.reference {
+                let _ = writeln!(m, "- {n}: {st}");
+            }
+        }
+        if let Some(f) = &self.flash {
+            let _ = writeln!(m, "\n## Flash layout (read only, contents never copied)\n");
+            for l in f.summary() {
+                let _ = writeln!(m, "- {}", l.trim_start());
+            }
+            if let Some(seen) = &self.flash_seen_before {
+                let _ = writeln!(m, "- Same chip as seen before: {seen}");
+            }
+        }
+        if !self.notes.is_empty() {
+            let _ = writeln!(m, "\n## Notes\n\n{}", self.notes);
+        }
+        m
+    }
+
+    /// Writes `<stem>.md` and `<stem>.json` into `dir`, returns the Markdown file's path.
+    pub fn save(&self, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let md = dir.join(format!("{stem}.md"));
+        std::fs::write(&md, self.markdown())?;
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(dir.join(format!("{stem}.json")), json)?;
+        Ok(md)
+    }
+}
+
+/// UTC calendar date and time from Unix seconds: (year, month, day, hour, minute, second).
+pub fn utc_parts(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Howard Hinnant's civil-from-days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d, (rem / 3600) as u32, (rem / 60 % 60) as u32, (rem % 60) as u32)
+}
+
+/// (`2026-12-10 07:58:03`, `20261210-075803`) for now.
+pub fn now_stamps() -> (String, String) {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (y, mo, d, h, mi, s) = utc_parts(secs);
+    (format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"), format!("{y}{mo:02}{d:02}-{h:02}{mi:02}{s:02}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::tests::quiet_res;
+    use crate::flow::{ScreenAnswer, Session};
+    use crate::profile::TONEX_PEDAL;
+    use crate::worker::RunOut;
+
+    #[test]
+    fn utc_dates_are_right() {
+        assert_eq!(utc_parts(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(utc_parts(951_782_400), (2000, 2, 29, 0, 0, 0));
+        assert_eq!(utc_parts(1_796_888_283), (2026, 12, 10, 7, 38, 3));
+    }
+
+    #[test]
+    fn the_report_carries_findings_and_never_memory_contents() {
+        let mut s = Session::new(&TONEX_PEDAL, 0);
+        s.hab = Some(crate::sdp::HAB_OPEN);
+        let mut q = quiet_res();
+        q.edges[40] = 30_000;
+        s.on_quiet(&RunOut { res: q, log: Vec::new() });
+        s.screen = Some(ScreenAnswer::LitBlank);
+        let mut r = quiet_res();
+        r.edges[21] = 2;
+        r.min_gap[21] = 300_000_000;
+        s.on_sanity(&RunOut { res: r, log: Vec::new() });
+        s.not_detected("Expression pedal");
+        s.notes = "  Pedal on firmware 1.8  ".into();
+        let rep = Report::build(&s, "OpenRig Pedal Probe v0.1.0", "2026-12-10 08:00:00".into());
+        let md = rep.markdown();
+        for want in [
+            "Secure boot: open",
+            "GPIO_B0_08 (GPIO2_IO08): fast signal",
+            "Lit (backlight on) but blank",
+            "GPIO_AD_B1_05 (GPIO1_IO21): 2 changes",
+            "Matches what was expected (reported in issue #32).",
+            "**Expression pedal**: nothing detected",
+            "## Notes\n\nPedal on firmware 1.8",
+        ] {
+            assert!(md.contains(want), "missing {want:?} in\n{md}");
+        }
+        let json = serde_json::to_string(&rep).unwrap();
+        assert!(json.contains("\"Footswitch B\""));
+
+        let dir = std::env::temp_dir().join(format!("pedal-probe-test-{}", std::process::id()));
+        let path = rep.save(&dir, "r").unwrap();
+        assert!(path.ends_with("r.md") && dir.join("r.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -1,0 +1,4 @@
+/target
+/dist
+fw/build/*
+!fw/build/probe.bin

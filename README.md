@@ -1,0 +1,31 @@
+# OpenRig Pedal Probe
+
+Helps bring [OpenRig](https://askit.fun) to new pedals built on NXP i.MX RT chips, starting with the full-size **TONEX Pedal** ([issue #32](https://github.com/askitcommv-bit/openrig-tonex-one/issues/32)).
+
+The app runs a small listen-only program from the pedal's RAM, guides you through pressing each footswitch and turning each knob, and saves a report of where every control is wired and how the flash is laid out. You attach the report to the GitHub issue; that is what OpenRig needs to support the pedal.
+
+## Safe by design
+
+- **RAM only.** The probe is loaded by the chip's own boot ROM into RAM. It never writes the pedal's flash or settings. Unplug the power at any time and the pedal starts normally again.
+- **Listens, never drives.** Pins are only read. (The ToneX One reference mode switches on the knobs' power pin, exactly as OpenRig's own firmware does on that pedal.)
+- **Layout facts only.** The flash scan keeps the chip ID, size, where boot images sit and which blocks are in use. The contents are never copied to the computer and never examined.
+- **No driver needed.** The boot ROM shows up as a standard USB HID device.
+
+## Using it (Windows)
+
+1. Download `OpenRig-Pedal-Probe-vX.Y.Z.exe` from the Releases page and run it.
+2. Put the pedal in boot mode as the app shows (TONEX Pedal: hold footswitch B while plugging in the power supply, with USB connected).
+3. Follow the steps. The whole run takes about five minutes.
+4. Save the report and attach both files (`.md` and `.json`) to issue #32.
+
+## Building
+
+- App: Rust (stable). `cargo build --release`, or `scripts\package.ps1` for a release build with no local paths inside (it also rebuilds the probe and scans the result).
+- Probe firmware (`fw/`): C, built with the ARM GCC from PlatformIO: `python fw/build.py`. The built `fw/build/probe.bin` is committed, so building the app alone needs no ARM toolchain.
+- Tests: `cargo test`. `OPENRIG_PROBE_DEMO=1` runs the app against a pretend pedal (it says DEMO on screen); a scene name (`connect`, `quiet`, `sanity`, `controls`, `flash`, `report`) opens it part-way through, for screenshots.
+
+## How it works
+
+The app talks to the boot ROM's serial downloader (SDP) over USB HID: it writes the probe and a small control block into RAM and jumps to it. The probe listens for a few seconds (every pin read about 20 million times a second, ADC inputs sampled in turn) or scans the flash, writes its results to RAM, then hands control back to the boot ROM through its API, so the app can read the results back over the same USB link. A watchdog restarts the chip if anything hangs.
+
+Independent MIT open-source software by [askit.fun](https://askit.fun), not affiliated with IK Multimedia.
