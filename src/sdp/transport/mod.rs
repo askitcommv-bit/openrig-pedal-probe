@@ -1,5 +1,5 @@
 //! USB HID transport to the NXP boot ROM's serial downloader (VID 1FC9 / PID 0135).
-//! v0.1 ships for Windows (hid.dll, overlapped I/O); other systems report it isn't available.
+//! Native transports for Windows (`hid.dll`), macOS (`IOKit`), and Linux (`/dev/hidraw*`).
 
 use anyhow::Result;
 
@@ -14,7 +14,17 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{is_present, open, other_nxp_pid, HidSdp};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{is_present, open, other_nxp_pid, HidSdp};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{is_present, open, other_nxp_pid, HidSdp};
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod unsupported {
     use super::HidReports;
     use anyhow::{anyhow, Result};
@@ -39,8 +49,8 @@ mod unsupported {
     }
 
     pub fn open() -> Option<Result<HidSdp>> {
-        Some(Err(anyhow!("OpenRig Pedal Probe v0.1 runs on Windows only")))
+        Some(Err(anyhow!("OpenRig Pedal Probe SDP HID is not supported on this platform")))
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{is_present, open, other_nxp_pid, HidSdp};

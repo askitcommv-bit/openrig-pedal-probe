@@ -1,6 +1,11 @@
 # Changelog
 
-## v0.1.1 (2026-12-11)
+## v0.1.2 (2026-12-11)
+
+- **macOS support (universal Apple Silicon + Intel, macOS 11+):** native IOKit (`IOHIDDevice`) SDP HID transport (matching vendor-page `1FC9`, no Input Monitoring prompt needed) + automated universal `.dmg` and `.zip` GitHub Actions release builds (`macos.yml` + `macos-guard.yml`).
+- **Linux support:** native `/dev/hidraw*` SDP HID transport with non-RT106x NXP PID detection.
+
+## v0.1.1 (2026-12-10)
 
 - **TONEX One+ discovery profile**: strictly listen-only profile (`drive_hi = 0`) for the TONEX One+ (USB-C, 3.5 mm TRS MIDI Type A, Bluetooth), with guided prompts to map the stomp switch, ALT button, TRS MIDI In, knobs, and any quiet-listen Bluetooth UART/SPI lines.
 - **Non-RT106x NXP boot ROM detector**: if a pedal enters boot mode with a different NXP USB PID (`1FC9:XXXX` other than `0135`), Pedal Probe refuses to run incompatible code and displays the detected USB ID to share on GitHub.

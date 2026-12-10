@@ -11,12 +11,12 @@ The app runs a small listen-only program from the pedal's RAM, guides you throug
 - **Layout facts only.** The flash scan keeps the chip ID, size, where boot images sit and which blocks are in use. The contents are never copied to the computer and never examined.
 - **No driver needed.** The boot ROM shows up as a standard USB HID device.
 
-## Using it (Windows)
+## Using it (Windows & macOS)
 
-1. Download `OpenRig-Pedal-Probe-vX.Y.Z.exe` from the Releases page and run it.
-2. Put the pedal in boot mode as the app shows (TONEX Pedal: hold footswitch B while plugging in the power supply, with USB connected).
+1. Download `OpenRig-Pedal-Probe-vX.Y.Z.exe` (Windows) or `OpenRig-Pedal-Probe-vX.Y.Z-macOS.dmg` (universal Apple Silicon + Intel, macOS 11+) from the Releases page and run it. *(On macOS, first launch needs System Settings > Privacy & Security > Open Anyway since test builds are ad-hoc signed.)*
+2. Put the pedal in boot mode as the app shows (TONEX Pedal: hold footswitch B while plugging in power; TONEX One+: hold the stomp switch while plugging in USB-C).
 3. Follow the steps. The whole run takes about five minutes.
-4. Save the report and attach both files (`.md` and `.json`) to issue #32.
+4. Save the report and attach both files (`.md` and `.json`) to issue #32 (or a new issue for TONEX One+).
 
 ## Building
 

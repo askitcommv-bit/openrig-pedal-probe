@@ -1,0 +1,20 @@
+OpenRig Pedal Probe for macOS
+=============================
+
+Install
+  Drag "OpenRig Pedal Probe" onto the Applications folder (or run it directly).
+
+First launch (unsigned / ad-hoc build)
+  1. Double-click the app. macOS says it can't verify the developer.
+     Click "Done" (or "Cancel").
+  2. Open System Settings > Privacy & Security, scroll down to the line about
+     "OpenRig Pedal Probe", and click "Open Anyway". Confirm with your password.
+  You only do this once. On macOS 14 and older, right-click > Open also works.
+
+The pedal
+  No driver and no Input Monitoring permission needed: the NXP boot ROM shows up
+  as a vendor-page USB HID device (1FC9:0135) and Pedal Probe never writes flash.
+
+Works on Apple Silicon and Intel Macs running macOS 11 Big Sur or later.
+
+Free and open source (MIT) · by askit.fun · https://askit.fun
