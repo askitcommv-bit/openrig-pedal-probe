@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.3 (2026-12-11)
+
+- **TONEX Plug discovery profile**: strictly listen-only profile (`drive_hi = 0`) for the battery-powered TONEX Plug (IK000202), with Plug-specific recovery/boot instructions and control presets (`Preset Up/Down`, `Volume +/-`, `Power`, headphone/input jack detect, Bluetooth).
+- **Broader USB VID:PID discovery on Step 1** (Windows, macOS, Linux): when no i.MX RT106x SDP loader (`1FC9:0135`) is found, Pedal Probe now identifies other NXP boot ROMs (`1FC9:XXXX`), IK Multimedia devices (`1963:XXXX` normal firmware or IK DFU), and common non-NXP MCU bootloaders (STM32 DFU, Espressif, Nordic, GigaDevice, RP2040/2350) with product strings — and lets you save/share a discovery report right from Step 1 (also when secure boot is closed).
+- **Read-only chip identity & boot-strap registers over SDP**: when connected to an open i.MX RT106x, reads public `USB_ANALOG_DIGPROG` (silicon rev), `OCOTP_CFG3` (speed grade & feature fuses — never unique chip IDs), `SRC_SBMR1`/`SRC_SBMR2` (boot straps & mode), and `IOMUXC_GPR17` (FlexRAM layout) before running any code.
+- **Resting ADC levels in the report**: Quiet listen now saves deduplicated resting ADC readings (~3.3 V reference) so battery voltage dividers, resistor-ladder buttons, and jack-sense lines show up automatically.
+
 ## v0.1.2 (2026-12-11)
 
 - **macOS support (universal Apple Silicon + Intel, macOS 11+):** native IOKit (`IOHIDDevice`) SDP HID transport (matching vendor-page `1FC9`, no Input Monitoring prompt needed) + automated universal `.dmg` and `.zip` GitHub Actions release builds (`macos.yml` + `macos-guard.yml`).

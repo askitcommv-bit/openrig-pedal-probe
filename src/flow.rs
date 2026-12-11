@@ -5,6 +5,7 @@ use crate::abi::{self, Ctrl};
 use crate::analysis::{self, Activity, Baseline};
 use crate::flash::FlashLayout;
 use crate::profile::Profile;
+use crate::sdp::{ChipInfo, UsbHint};
 use crate::worker::RunOut;
 
 pub const QUIET_MS: u32 = 3000;
@@ -89,6 +90,10 @@ pub struct Session {
     pub profile: &'static Profile,
     pub step: Step,
     pub hab: Option<u32>,
+    /// Public i.MX RT106x identification and boot-strap registers (read over SDP when HAB is open).
+    pub chip: Option<ChipInfo>,
+    /// Non-RT106x relevant USB device seen on Step 1 (other NXP, IK Multimedia, or another MCU bootloader).
+    pub usb_hint: Option<UsbHint>,
     pub cpu_hz: Option<u32>,
     pub probe_fw: Option<u32>,
     pub sample_rate: Option<f64>,
@@ -114,6 +119,8 @@ impl Session {
             profile,
             step: Step::Connect,
             hab: None,
+            chip: None,
+            usb_hint: None,
             cpu_hz: None,
             probe_fw: None,
             sample_rate: None,
@@ -153,12 +160,18 @@ impl Session {
     }
 
     /// A step can be opened once the pedal is ready and, for anything that compares against it,
-    /// the quiet listen is done.
+    /// the quiet listen is done. Report is also open if Step 1 already identified a non-RT106x USB
+    /// device or a closed-HAB chip, so that discovery can be saved and shared immediately.
     pub fn can_open(&self, step: Step) -> bool {
         match step {
             Step::Connect => true,
             Step::Quiet | Step::Flash => self.done(Step::Connect),
-            Step::Report => self.done(Step::Quiet) || self.done(Step::Flash),
+            Step::Report => {
+                self.done(Step::Quiet)
+                    || self.done(Step::Flash)
+                    || self.hab.is_some()
+                    || self.usb_hint.is_some()
+            }
             _ => self.done(Step::Connect) && self.done(Step::Quiet),
         }
     }
@@ -394,6 +407,7 @@ mod tests {
         assert!(!s.can_open(Step::Quiet) && !s.can_open(Step::Controls) && !s.can_open(Step::Report));
         s.hab = Some(crate::sdp::HAB_OPEN);
         assert!(s.can_open(Step::Quiet) && s.can_open(Step::Flash) && !s.can_open(Step::Controls));
+        assert!(s.can_open(Step::Report), "report opens once boot mode / USB ID is known");
         s.on_quiet(&run(quiet_res()));
         assert!(s.can_open(Step::Controls) && s.can_open(Step::Report));
     }

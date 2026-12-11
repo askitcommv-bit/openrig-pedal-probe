@@ -3,11 +3,18 @@
 //! to the boot ROM, and reads the results.
 
 use crate::abi::{self, Ctrl, Rec, Res};
-use crate::sdp;
+use crate::sdp::{self, ChipInfo, UsbHint};
 use anyhow::{anyhow, bail, Result};
 use eframe::egui;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
+
+/// Result of checking the boot ROM on Step 1: secure-boot (HAB) status + optional public chip registers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BootInfo {
+    pub hab: u32,
+    pub chip: Option<ChipInfo>,
+}
 
 /// One probe run's results.
 #[derive(Clone, Debug)]
@@ -19,12 +26,13 @@ pub struct RunOut {
 pub trait Backend: Send + 'static {
     /// Is a supported i.MX RT106x chip in serial-downloader mode plugged in? Called about twice a second while idle.
     fn present(&mut self) -> bool;
-    /// If another NXP boot ROM (`VID 1FC9`, `PID != 0135`) is plugged in, returns its PID.
-    fn other_nxp_pid(&mut self) -> Option<u16> {
+    /// If no i.MX RT106x SDP loader is attached, returns another relevant USB device (other NXP,
+    /// IK Multimedia, or another common MCU bootloader).
+    fn usb_hint(&mut self) -> Option<UsbHint> {
         None
     }
-    /// Secure-boot (HAB) status word.
-    fn hab(&mut self) -> Result<u32>;
+    /// Secure-boot (HAB) status word and (when open) public i.MX RT106x chip/boot registers.
+    fn hab(&mut self) -> Result<BootInfo>;
     /// Runs the probe once and returns what it found. `progress` gets a line and, when known, how
     /// far along it is (0..1).
     fn run(&mut self, ctrl: &Ctrl, progress: &mut dyn FnMut(String, Option<f32>)) -> Result<RunOut>;
@@ -38,9 +46,9 @@ pub enum Job {
 #[derive(Debug)]
 pub enum Event {
     Present(bool),
-    OtherNxpPid(Option<u16>),
+    UsbHint(Option<UsbHint>),
     Progress(String, Option<f32>),
-    Hab(Result<u32, String>),
+    Hab(Result<BootInfo, String>),
     Ran(Result<Box<RunOut>, String>),
 }
 
@@ -61,7 +69,7 @@ impl Worker {
                     ctx.request_repaint();
                 };
                 let mut last_present = None;
-                let mut last_other_pid = None;
+                let mut last_hint: Option<Option<UsbHint>> = None;
                 loop {
                     match jobs.recv_timeout(Duration::from_millis(450)) {
                         Ok(Job::Hab) => send(Event::Hab(backend.hab().map_err(|e| e.to_string()))),
@@ -69,7 +77,7 @@ impl Worker {
                             let r = backend.run(&ctrl, &mut |line, frac| send(Event::Progress(line, frac)));
                             send(Event::Ran(r.map(Box::new).map_err(|e| format!("{e:#}"))));
                             last_present = None;
-                            last_other_pid = None;
+                            last_hint = None;
                         }
                         Err(RecvTimeoutError::Timeout) => {
                             let p = backend.present();
@@ -77,10 +85,10 @@ impl Worker {
                                 last_present = Some(p);
                                 send(Event::Present(p));
                             }
-                            let other = if p { None } else { backend.other_nxp_pid() };
-                            if last_other_pid != Some(other) {
-                                last_other_pid = Some(other);
-                                send(Event::OtherNxpPid(other));
+                            let hint = if p { None } else { backend.usb_hint() };
+                            if last_hint.as_ref() != Some(&hint) {
+                                last_hint = Some(hint.clone());
+                                send(Event::UsbHint(hint));
                             }
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
@@ -146,12 +154,15 @@ impl Backend for UsbBackend {
         sdp::is_present()
     }
 
-    fn other_nxp_pid(&mut self) -> Option<u16> {
-        sdp::other_nxp_pid()
+    fn usb_hint(&mut self) -> Option<UsbHint> {
+        sdp::usb_hint()
     }
 
-    fn hab(&mut self) -> Result<u32> {
-        sdp::connect(Duration::from_secs(2))?.read_status()
+    fn hab(&mut self) -> Result<BootInfo> {
+        let mut s = sdp::connect(Duration::from_secs(2))?;
+        let hab = s.read_status()?;
+        let chip = if hab == sdp::HAB_OPEN { ChipInfo::read_over_sdp(&mut s) } else { None };
+        Ok(BootInfo { hab, chip })
     }
 
     fn run(&mut self, ctrl: &Ctrl, progress: &mut dyn FnMut(String, Option<f32>)) -> Result<RunOut> {

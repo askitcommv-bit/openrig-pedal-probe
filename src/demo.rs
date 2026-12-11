@@ -4,7 +4,8 @@
 
 use crate::abi::{self, Ctrl, Ivt, Res, ADC_CH, PINS};
 use crate::flow::{ScreenAnswer, Session, Step, CONTROL_MS, QUIET_MS, SANITY_MS};
-use crate::worker::{Backend, RunOut};
+use crate::sdp::ChipInfo;
+use crate::worker::{Backend, BootInfo, RunOut};
 use anyhow::Result;
 use std::time::Duration;
 
@@ -136,8 +137,17 @@ impl Backend for DemoBackend {
         true
     }
 
-    fn hab(&mut self) -> Result<u32> {
-        Ok(crate::sdp::HAB_OPEN)
+    fn hab(&mut self) -> Result<BootInfo> {
+        Ok(BootInfo {
+            hab: crate::sdp::HAB_OPEN,
+            chip: Some(ChipInfo {
+                digprog: Some(0x006C_0001),
+                sbmr1: Some(0x0000_0000),
+                sbmr2: Some(0x0200_0011),
+                ocotp_cfg3: Some(0x0003_0000),
+                gpr17: Some(0xAAAA_5555),
+            }),
+        })
     }
 
     fn run(&mut self, ctrl: &Ctrl, progress: &mut dyn FnMut(String, Option<f32>)) -> Result<RunOut> {
@@ -156,7 +166,9 @@ impl Backend for DemoBackend {
 
 /// Plays the session forward to a named point, for screenshots.
 pub fn scene(name: &str, s: &mut Session, backend: &mut DemoBackend) {
-    s.hab = Some(crate::sdp::HAB_OPEN);
+    let boot = backend.hab().unwrap();
+    s.hab = Some(boot.hab);
+    s.chip = boot.chip;
     if name == "connect" {
         return;
     }

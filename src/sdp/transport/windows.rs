@@ -1,15 +1,16 @@
 //! Windows HID transport for the SDP loader: SetupDi enumeration, hid.dll caps, and
 //! overlapped `WriteFile` / `ReadFile` with bounded waits (reports padded to the device's caps).
 
-use super::HidReports;
+use super::{classify_usb_hint, merge_hint, parse_vid_pid_from_path, HidReports, UsbHint};
 use crate::sdp::{SDP_PID, SDP_VID};
 use anyhow::{bail, Result};
 use std::ptr::{null, null_mut};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
-    SetupDiGetDeviceInterfaceDetailW, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
-    SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
+    SetupDiGetDeviceInterfaceDetailW, SetupDiGetDeviceRegistryPropertyW, DIGCF_DEVICEINTERFACE,
+    DIGCF_PRESENT, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SP_DEVICE_INTERFACE_DATA,
+    SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA,
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
@@ -276,20 +277,117 @@ impl HidReports for HidSdp {
     }
 }
 
+const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID {
+    data1: 0xA5DC_BF10,
+    data2: 0x6530,
+    data3: 0x11D2,
+    data4: [0x90, 0x1F, 0x00, 0xC0, 0x4F, 0xB9, 0x51, 0xED],
+};
+
+unsafe fn reg_string_prop(dev_info: isize, dev_data: &mut SP_DEVINFO_DATA, prop: u32) -> Option<String> {
+    let mut buf = [0u8; 512];
+    let mut needed: u32 = 0;
+    let ok = SetupDiGetDeviceRegistryPropertyW(
+        dev_info,
+        dev_data,
+        prop,
+        null_mut(),
+        buf.as_mut_ptr(),
+        buf.len() as u32,
+        &mut needed,
+    );
+    if ok == 0 || needed < 2 {
+        return None;
+    }
+    let words_len = (needed as usize).min(buf.len()) / 2;
+    let mut words = Vec::with_capacity(words_len);
+    for chunk in buf[..words_len * 2].chunks_exact(2) {
+        let w = u16::from_le_bytes([chunk[0], chunk[1]]);
+        if w == 0 {
+            break;
+        }
+        words.push(w);
+    }
+    let s = String::from_utf16_lossy(&words).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+/// Scans all present USB devices for relevant hints (other NXP boot ROMs, IK Multimedia, other MCU DFU).
+fn scan_usb_hints() -> Option<UsbHint> {
+    unsafe {
+        let dev_info = SetupDiGetClassDevsW(
+            &GUID_DEVINTERFACE_USB_DEVICE,
+            null(),
+            null_mut(),
+            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+        );
+        if dev_info == INVALID_HANDLE_VALUE as isize {
+            return None;
+        }
+        let mut best: Option<UsbHint> = None;
+        let mut idx: u32 = 0;
+        loop {
+            let mut if_data: SP_DEVICE_INTERFACE_DATA = std::mem::zeroed();
+            if_data.cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
+            if SetupDiEnumDeviceInterfaces(dev_info, null(), &GUID_DEVINTERFACE_USB_DEVICE, idx, &mut if_data) == 0 {
+                break;
+            }
+            idx += 1;
+
+            let mut req_size: u32 = 0;
+            SetupDiGetDeviceInterfaceDetailW(dev_info, &if_data, null_mut(), 0, &mut req_size, null_mut());
+            if req_size == 0 {
+                continue;
+            }
+            let mut detail_buf = vec![0u8; req_size as usize];
+            let detail = detail_buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+            (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+            let mut dev_data: SP_DEVINFO_DATA = std::mem::zeroed();
+            dev_data.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+            if SetupDiGetDeviceInterfaceDetailW(dev_info, &if_data, detail, req_size, null_mut(), &mut dev_data) == 0 {
+                continue;
+            }
+            let path_ptr = std::ptr::addr_of!((*detail).DevicePath) as *const u16;
+            let mut path_len = 0usize;
+            while *path_ptr.add(path_len) != 0 {
+                path_len += 1;
+            }
+            let path = String::from_utf16_lossy(std::slice::from_raw_parts(path_ptr, path_len));
+            if let Some((vid, pid)) = parse_vid_pid_from_path(&path) {
+                if classify_usb_hint(vid, pid, String::new()).is_some() {
+                    let product = reg_string_prop(dev_info, &mut dev_data, SPDRP_FRIENDLYNAME)
+                        .or_else(|| reg_string_prop(dev_info, &mut dev_data, SPDRP_DEVICEDESC))
+                        .unwrap_or_default();
+                    if let Some(h) = classify_usb_hint(vid, pid, product) {
+                        merge_hint(&mut best, h);
+                    }
+                }
+            }
+        }
+        SetupDiDestroyDeviceInfoList(dev_info);
+        best
+    }
+}
+
 /// Whether an i.MX RT106x chip in serial-downloader mode is plugged in.
 pub fn is_present() -> bool {
     find_sdp_device_path().is_some()
 }
 
-/// Returns the PID of another NXP HID boot ROM device (`VID 1FC9`, `PID != 0135`) if one is
-/// attached without an i.MX RT106x — so we never jump incompatible code and can report the chip ID.
-pub fn other_nxp_pid() -> Option<u16> {
-    let (rt106x, other) = scan_nxp_hid();
+/// Returns another relevant USB device (non-RT106x NXP boot ROM, IK Multimedia device, or
+/// non-NXP MCU bootloader) when no i.MX RT106x SDP loader is attached.
+pub fn usb_hint() -> Option<UsbHint> {
+    let (rt106x, other_nxp) = scan_nxp_hid();
     if rt106x.is_some() {
-        None
-    } else {
-        other
+        return None;
     }
+    let mut best = scan_usb_hints();
+    if let Some(pid) = other_nxp {
+        if let Some(h) = classify_usb_hint(SDP_VID, pid, String::new()) {
+            merge_hint(&mut best, h);
+        }
+    }
+    best
 }
 
 /// `None` while no loader is plugged in; otherwise the result of opening it.

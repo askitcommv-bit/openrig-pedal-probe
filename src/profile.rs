@@ -40,6 +40,8 @@ pub struct Profile {
     pub control_names: &'static [&'static str],
     /// Controls OpenRig already knows: a reference run checks the probe finds each of them.
     pub known: &'static [Known],
+    /// Heading for `reported_hardware` (e.g. "Known so far (issue #32)" or "Hardware notes").
+    pub hardware_title: &'static str,
     /// Hardware facts already reported by the community (shown in the app & report; never drives pins).
     pub reported_hardware: &'static [&'static str],
     /// Controls already reported by the community (checked against findings without making this a reference profile).
@@ -89,6 +91,7 @@ pub const TONEX_PEDAL: Profile = Profile {
         "Front-panel button",
     ],
     known: &[],
+    hardware_title: "Known so far (issue #32)",
     reported_hardware: &[
         "Main PCB 125-202-1-12: MIMXRT1061 @ 600 MHz, 32 MB SDRAM (W9825G6KH-6), 2x 16 MB QSPI Flash (W25Q128JV)",
         "Audio: LPI2C2 (GPIO_B0_04 / B0_05), SAI1 (GPIO_B0_13..15, B1_00..01), TI PCM1863 ADC (0x4A) + TI PCM1789 DAC (0x4C, RST GPIO_B0_00)",
@@ -135,6 +138,7 @@ pub const TONEX_ONE: Profile = Profile {
         Known { name: "Treble", signals: &[Signal::Adc(3)] },
         Known { name: "Volume", signals: &[Signal::Adc(4)] },
     ],
+    hardware_title: "",
     reported_hardware: &[],
     reported_controls: &[],
     controls_hint: "",
@@ -172,6 +176,7 @@ pub const TONEX_ONE_PLUS: Profile = Profile {
         "Bluetooth / extra button",
     ],
     known: &[],
+    hardware_title: "TONEX One+ notes",
     reported_hardware: &[
         "Compact micro-pedal with USB-C, 3.5 mm TRS MIDI (Type A), and a Bluetooth module",
         "Listen-only discovery mode: drives zero pins (unlike ToneX One reference mode) and checks for an i.MX RT106x boot ROM before running",
@@ -190,7 +195,51 @@ pub const TONEX_ONE_PLUS: Profile = Profile {
     ],
 };
 
-pub const ALL: [&Profile; 3] = [&TONEX_PEDAL, &TONEX_ONE_PLUS, &TONEX_ONE];
+/// The TONEX Plug (pocket battery-powered headphone amp with Bluetooth): strictly listen-only discovery mode.
+pub const TONEX_PLUG: Profile = Profile {
+    id: "tonex-plug",
+    name: "TONEX Plug",
+    boot_steps: &[
+        "Unplug the USB-C cable and power the TONEX Plug completely off (hold Power until the LEDs go dark, then wait 10 seconds).",
+        "Hold Volume+, Preset Up, and Power together for at least 5 seconds until the center LED glows solid blue (or stays dark), then plug the USB-C cable into this computer.",
+        "If this app detects an IK Multimedia USB device instead of the NXP boot loader, unplug USB, power off, and try holding Preset Up (or Volume+) while plugging in USB-C.",
+    ],
+    sanity: "Press Preset Up once and let go.",
+    sanity_name: "Preset Up",
+    sanity_known: &[],
+    sanity_source: "",
+    has_screen: false,
+    control_names: &[
+        "Preset Up",
+        "Preset Down",
+        "Volume +",
+        "Volume -",
+        "Power",
+        "Headphone jack (plug / unplug)",
+        "Input plug (insert / remove)",
+        "Bluetooth / pairing",
+    ],
+    known: &[],
+    hardware_title: "TONEX Plug notes",
+    reported_hardware: &[
+        "Pocket battery-powered headphone amp (IK000202): USB-C audio/power, Bluetooth (audio + TONEX Control BLE), 5 buttons, RGB LEDs",
+        "Listen-only discovery mode: drives zero pins, identifies USB VID:PID even if it is not an i.MX RT106x, and captures resting ADC levels (battery / resistor-ladder / jack sense)",
+    ],
+    reported_controls: &[],
+    controls_hint: "TONEX Plug tip: test Preset Up/Down, Volume +/-, Power, and plugging/unplugging headphones or the 1/4\" input. Quiet listen automatically captures Bluetooth UART/SPI lines and resting ADC levels (battery divider or resistor-ladder buttons).",
+    issue_url: "https://github.com/askitcommv-bit/openrig-tonex-one/issues",
+    issue_label: "OpenRig issues on GitHub",
+    watch: WATCH_ALL,
+    adc_mask: ADC_ALL,
+    drive_hi: [0; 4],
+    drive_note: "",
+    flash_seen: &[
+        (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
+        (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
+    ],
+};
+
+pub const ALL: [&Profile; 4] = [&TONEX_PEDAL, &TONEX_ONE_PLUS, &TONEX_PLUG, &TONEX_ONE];
 
 pub fn by_id(id: &str) -> &'static Profile {
     ALL.into_iter().find(|p| p.id == id).unwrap_or(&TONEX_PEDAL)
@@ -223,5 +272,9 @@ mod tests {
         assert!(!TONEX_ONE_PLUS.is_reference());
         assert_eq!(TONEX_ONE_PLUS.drive_hi, [0; 4]);
         assert!(!TONEX_ONE_PLUS.has_screen);
+        assert_eq!(by_id("tonex-plug").id, TONEX_PLUG.id);
+        assert!(!TONEX_PLUG.is_reference());
+        assert_eq!(TONEX_PLUG.drive_hi, [0; 4]);
+        assert!(!TONEX_PLUG.has_screen);
     }
 }

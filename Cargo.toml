@@ -18,7 +18,7 @@ anyhow = "1"
 name = "openrig-pedal-probe"
 description = "OpenRig Pedal Probe (by askit.fun) - maps an i.MX RT pedal's buttons, knobs and flash layout from RAM, read only, to help bring OpenRig to new pedals"
 edition.workspace = true
-version = "0.1.2"
+version = "0.1.3"
 license.workspace = true
 
 [[bin]]

@@ -8,7 +8,7 @@
 
 #![allow(non_upper_case_globals, non_snake_case)]
 
-use super::HidReports;
+use super::{classify_usb_hint, merge_hint, HidReports, UsbHint};
 use crate::sdp::{SDP_PID, SDP_VID};
 use anyhow::{anyhow, bail, Result};
 use std::collections::VecDeque;
@@ -50,6 +50,7 @@ extern "C" {
     static kCFTypeDictionaryValueCallBacks: c_void;
     static kCFRunLoopDefaultMode: CFStringRef;
     fn CFStringCreateWithCString(alloc: CFAllocatorRef, s: *const c_char, encoding: u32) -> CFStringRef;
+    fn CFStringGetCString(the_string: CFStringRef, buffer: *mut c_char, buffer_size: CFIndex, encoding: u32) -> u8;
     fn CFNumberCreate(alloc: CFAllocatorRef, number_type: CFIndex, value: *const c_void) -> CFTypeRef;
     fn CFNumberGetValue(number: CFTypeRef, number_type: CFIndex, value_ptr: *mut c_void) -> u8;
     fn CFDictionaryCreate(
@@ -92,6 +93,16 @@ extern "C" {
     );
     fn IOHIDDeviceScheduleWithRunLoop(device: IOHIDDeviceRef, run_loop: CFRunLoopRef, mode: CFStringRef);
     fn IOHIDDeviceUnscheduleFromRunLoop(device: IOHIDDeviceRef, run_loop: CFRunLoopRef, mode: CFStringRef);
+    fn IOServiceMatching(name: *const c_char) -> CFDictionaryRef;
+    fn IOServiceGetMatchingServices(main_port: u32, matching: CFDictionaryRef, existing: *mut u32) -> IOReturn;
+    fn IOIteratorNext(iterator: u32) -> u32;
+    fn IORegistryEntryCreateCFProperty(
+        entry: u32,
+        key: CFStringRef,
+        allocator: CFAllocatorRef,
+        options: u32,
+    ) -> CFTypeRef;
+    fn IOObjectRelease(object: u32) -> IOReturn;
 }
 
 /// Owns one Core Foundation reference.
@@ -174,19 +185,80 @@ fn scan_nxp_devices() -> (Option<Cf>, Option<u16>) {
     }
 }
 
+/// Scans IORegistry `IOUSBHostDevice` entries for relevant non-RT106x USB hints.
+fn scan_usb_hints() -> Option<UsbHint> {
+    unsafe {
+        let class_name = std::ffi::CString::new("IOUSBHostDevice").expect("no NUL");
+        let matching = IOServiceMatching(class_name.as_ptr());
+        if matching.is_null() {
+            return None;
+        }
+        let mut iter: u32 = 0;
+        // `IOServiceGetMatchingServices` consumes one reference to `matching`.
+        if IOServiceGetMatchingServices(0, matching, &mut iter) != 0 || iter == 0 {
+            return None;
+        }
+        let k_vid = cf_string("idVendor");
+        let k_pid = cf_string("idProduct");
+        let k_prod = cf_string("USB Product Name");
+        let mut best: Option<UsbHint> = None;
+        loop {
+            let entry = IOIteratorNext(iter);
+            if entry == 0 {
+                break;
+            }
+            let p_vid = Cf(IORegistryEntryCreateCFProperty(entry, k_vid.0, std::ptr::null(), 0));
+            let p_pid = Cf(IORegistryEntryCreateCFProperty(entry, k_pid.0, std::ptr::null(), 0));
+            let mut vid_val: i32 = 0;
+            let mut pid_val: i32 = 0;
+            let has_ids = !p_vid.0.is_null()
+                && !p_pid.0.is_null()
+                && CFNumberGetValue(p_vid.0, kCFNumberSInt32Type, (&mut vid_val as *mut i32).cast()) != 0
+                && CFNumberGetValue(p_pid.0, kCFNumberSInt32Type, (&mut pid_val as *mut i32).cast()) != 0;
+            if has_ids {
+                let (vid, pid) = (vid_val as u16, pid_val as u16);
+                if classify_usb_hint(vid, pid, String::new()).is_some() {
+                    let p_name = Cf(IORegistryEntryCreateCFProperty(entry, k_prod.0, std::ptr::null(), 0));
+                    let mut name = String::new();
+                    if !p_name.0.is_null() {
+                        let mut buf = [0u8; 256];
+                        if CFStringGetCString(p_name.0, buf.as_mut_ptr().cast::<c_char>(), buf.len() as CFIndex, kCFStringEncodingUTF8) != 0 {
+                            if let Ok(cstr) = std::ffi::CStr::from_bytes_until_nul(&buf) {
+                                name = cstr.to_string_lossy().into_owned();
+                            }
+                        }
+                    }
+                    if let Some(h) = classify_usb_hint(vid, pid, name) {
+                        merge_hint(&mut best, h);
+                    }
+                }
+            }
+            IOObjectRelease(entry);
+        }
+        IOObjectRelease(iter);
+        best
+    }
+}
+
 /// Whether a supported i.MX RT106x chip in SDP loader mode is plugged in.
 pub fn is_present() -> bool {
     scan_nxp_devices().0.is_some()
 }
 
-/// Returns the PID of another NXP HID boot ROM device (`VID 1FC9`, `PID != 0135`) if attached.
-pub fn other_nxp_pid() -> Option<u16> {
-    let (rt106x, other) = scan_nxp_devices();
+/// Returns another relevant USB device (non-RT106x NXP boot ROM, IK Multimedia device, or
+/// non-NXP MCU bootloader) when no i.MX RT106x SDP loader is attached.
+pub fn usb_hint() -> Option<UsbHint> {
+    let (rt106x, other_nxp) = scan_nxp_devices();
     if rt106x.is_some() {
-        None
-    } else {
-        other
+        return None;
     }
+    let mut best = scan_usb_hints();
+    if let Some(pid) = other_nxp {
+        if let Some(h) = classify_usb_hint(SDP_VID, pid, String::new()) {
+            merge_hint(&mut best, h);
+        }
+    }
+    best
 }
 
 /// `None` while no loader is plugged in; otherwise the result of opening it.

@@ -105,6 +105,15 @@ impl<T: HidReports> Sdp<T> {
         Ok(out)
     }
 
+    /// READ_REGISTER: reads one little-endian 32-bit word from `addr`.
+    pub fn read_u32(&mut self, addr: u32) -> Result<u32> {
+        let bytes = self.read_memory(addr, 4, |_| {})?;
+        if bytes.len() < 4 {
+            return Err(anyhow!("Short 32-bit read at 0x{addr:08X} ({} bytes)", bytes.len()));
+        }
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
     /// JUMP_ADDRESS: starts the image whose IVT is at `addr`.
     pub fn jump_and_run(&mut self, addr: u32) -> Result<()> {
         let mut cmd = [0u8; 16];

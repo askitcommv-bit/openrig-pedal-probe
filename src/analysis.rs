@@ -48,6 +48,50 @@ impl Baseline {
         let all: u32 = (0..4).map(|p| (self.watch[p] & !self.busy[p]).count_ones()).sum();
         (hi, all - hi)
     }
+
+    /// Resting ADC readings per unique pad (deduplicating ADC1/ADC2 shared pads): useful on
+    /// battery-powered pedals (battery voltage divider, resistor-ladder buttons, jack sense).
+    pub fn rest_adcs(&self) -> Vec<RestAdc> {
+        let mut out = Vec::new();
+        let mut seen_pads: Vec<&'static str> = Vec::new();
+        for c in 0..ADC_CH {
+            if self.adc_seen & (1 << c) == 0 {
+                continue;
+            }
+            let pad = pads::adc_pad(c);
+            if pad.is_empty() || seen_pads.contains(&pad) {
+                continue;
+            }
+            seen_pads.push(pad);
+            out.push(RestAdc {
+                ch: c,
+                name: pads::adc_name(c),
+                pad: pad.into(),
+                mean: self.adc_mean[c],
+                lo: self.adc_lo[c],
+                hi: self.adc_hi[c],
+            });
+        }
+        out
+    }
+}
+
+/// One ADC pad's resting level measured during the quiet listen.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RestAdc {
+    pub ch: usize,
+    pub name: String,
+    pub pad: String,
+    pub mean: u16,
+    pub lo: u16,
+    pub hi: u16,
+}
+
+impl RestAdc {
+    pub fn describe(&self) -> String {
+        let approx_v = self.mean as f64 / 4095.0 * 3.3;
+        format!("{} ({}): {} ({}-{}, ~{approx_v:.2} V)", self.name, self.pad, self.mean, self.lo, self.hi)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -5,6 +5,7 @@ use crate::demo::{self, DemoBackend};
 use crate::flow::{Session, Step};
 use crate::profile;
 use crate::report::{self, Report};
+use crate::sdp::UsbHint;
 use crate::worker::{Event, Job, UsbBackend, Worker};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke};
 use openrig_core::{theme, AppMeta, CoreShell, CreditEntry, RigModule};
@@ -25,7 +26,7 @@ pub struct ProbeApp {
     worker: Worker,
     pub demo: bool,
     pub present: bool,
-    pub other_nxp_pid: Option<u16>,
+    pub usb_hint: Option<UsbHint>,
     hab_asked: bool,
     pub busy: Option<Busy>,
     pub error: Option<String>,
@@ -79,8 +80,12 @@ impl ProbeApp {
             return;
         }
         let hab = self.session.hab;
+        let chip = self.session.chip.clone();
+        let usb_hint = self.session.usb_hint.clone();
         self.session = Session::new(p, seq_start());
         self.session.hab = hab;
+        self.session.chip = chip;
+        self.session.usb_hint = usb_hint;
         self.name_input.clear();
     }
 
@@ -107,14 +112,22 @@ impl ProbeApp {
         match ev {
             Event::Present(p) => {
                 self.present = p;
-                if !p {
+                if p {
+                    self.usb_hint = None;
+                } else {
                     self.hab_asked = false;
                 }
             }
-            Event::OtherNxpPid(pid) => {
-                self.other_nxp_pid = pid;
+            Event::UsbHint(hint) => {
+                self.usb_hint = hint.clone();
+                if hint.is_some() {
+                    self.session.usb_hint = hint;
+                }
             }
-            Event::Hab(Ok(h)) => self.session.hab = Some(h),
+            Event::Hab(Ok(boot)) => {
+                self.session.hab = Some(boot.hab);
+                self.session.chip = boot.chip;
+            }
             Event::Hab(Err(e)) => self.error = Some(format!("The pedal didn't answer: {e}")),
             Event::Progress(line, frac) => {
                 if let Some(b) = &mut self.busy {
@@ -326,7 +339,7 @@ impl RigModule for ProbeApp {
             worker: Worker::spawn(backend, cc.egui_ctx.clone()),
             demo: demo_env.is_some(),
             present: false,
-            other_nxp_pid: None,
+            usb_hint: None,
             hab_asked: scene.is_some(),
             busy: None,
             error: None,

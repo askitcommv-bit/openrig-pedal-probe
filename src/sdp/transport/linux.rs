@@ -1,6 +1,6 @@
 //! Linux HID transport for the SDP loader over `/dev/hidraw*` (found through sysfs `HID_ID`).
 
-use super::HidReports;
+use super::{classify_usb_hint, merge_hint, HidReports, UsbHint};
 use crate::sdp::{SDP_PID, SDP_VID};
 use anyhow::{anyhow, bail, Result};
 use std::fs::{File, OpenOptions};
@@ -95,14 +95,51 @@ impl HidReports for HidSdp {
     }
 }
 
+fn scan_sysfs_usb() -> Option<UsbHint> {
+    let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") else {
+        return None;
+    };
+    let mut best: Option<UsbHint> = None;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(v_txt) = std::fs::read_to_string(dir.join("idVendor")) else {
+            continue;
+        };
+        let Ok(p_txt) = std::fs::read_to_string(dir.join("idProduct")) else {
+            continue;
+        };
+        let (Ok(vid), Ok(pid)) = (u16::from_str_radix(v_txt.trim(), 16), u16::from_str_radix(p_txt.trim(), 16)) else {
+            continue;
+        };
+        if classify_usb_hint(vid, pid, String::new()).is_some() {
+            let product = std::fs::read_to_string(dir.join("product")).unwrap_or_default();
+            if let Some(h) = classify_usb_hint(vid, pid, product) {
+                merge_hint(&mut best, h);
+            }
+        }
+    }
+    best
+}
+
 /// Whether a supported i.MX RT106x chip in SDP loader mode is plugged in.
 pub fn is_present() -> bool {
     scan_hidraw().0.is_some()
 }
 
-/// Returns the PID of another NXP HID boot ROM device (`VID 1FC9`, `PID != 0135`) if attached.
-pub fn other_nxp_pid() -> Option<u16> {
-    scan_hidraw().1
+/// Returns another relevant USB device (non-RT106x NXP boot ROM, IK Multimedia device, or
+/// non-NXP MCU bootloader) when no i.MX RT106x SDP loader is attached.
+pub fn usb_hint() -> Option<UsbHint> {
+    let (rt106x, other_nxp) = scan_hidraw();
+    if rt106x.is_some() {
+        return None;
+    }
+    let mut best = scan_sysfs_usb();
+    if let Some(pid) = other_nxp {
+        if let Some(h) = classify_usb_hint(SDP_VID, pid, String::new()) {
+            merge_hint(&mut best, h);
+        }
+    }
+    best
 }
 
 /// `None` while no loader is plugged in; otherwise the result of opening it.

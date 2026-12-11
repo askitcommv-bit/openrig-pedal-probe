@@ -4,6 +4,7 @@ use crate::app::{panel, primary, secondary, ProbeApp};
 use crate::flash::FlashLayout;
 use crate::flow::{Check, ScreenAnswer, Step};
 use crate::profile;
+use crate::sdp::UsbHintKind;
 use eframe::egui::{self, CornerRadius, RichText};
 use openrig_core::{theme, widgets};
 
@@ -105,7 +106,12 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
     } else if !app.session.profile.reported_hardware.is_empty() {
         ui.add_space(4.0);
         panel(ui, theme::PANEL, |ui| {
-            ui.label(RichText::new("Known so far (issue #32)").size(12.5).strong().color(theme::CYAN));
+            let heading = if app.session.profile.hardware_title.is_empty() {
+                "Hardware notes"
+            } else {
+                app.session.profile.hardware_title
+            };
+            ui.label(RichText::new(heading).size(12.5).strong().color(theme::CYAN));
             for h in app.session.profile.reported_hardware {
                 ui.label(RichText::new(format!("• {h}")).size(12.0).color(theme::MUTED));
             }
@@ -116,24 +122,34 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
     ui.add_space(12.0);
     let hab = app.session.hab;
     if !app.present {
-        if let Some(pid) = app.other_nxp_pid {
+        if let Some(hint) = app.usb_hint.clone() {
             panel(ui, theme::WARN.gamma_multiply(0.12), |ui| {
-                line(
-                    ui,
-                    "●",
-                    theme::WARN,
-                    &format!(
-                        "Found an NXP chip in boot mode (USB 1FC9:{pid:04X}), which is not an i.MX RT106x (1FC9:0135)."
+                let (headline, detail) = match hint.kind {
+                    UsbHintKind::OtherNxp => (
+                        format!("Found an NXP chip in boot mode ({}), which is not an i.MX RT106x (1FC9:0135).", hint.summary()),
+                        "For safety, the probe will not run on a different chip family. Save the report below and share this USB ID on GitHub so we can add support for it.",
                     ),
-                );
-                muted(
-                    ui,
-                    "For safety, the probe will not run on a different chip family. Please share this USB ID (1FC9:XXXX) on GitHub so we can add support for it.",
-                );
-                ui.hyperlink_to(
-                    RichText::new(app.session.profile.issue_label).size(13.0),
-                    app.session.profile.issue_url,
-                );
+                    UsbHintKind::IkMultimedia => (
+                        format!("Found an IK Multimedia USB device ({}) — not the NXP ROM boot loader.", hint.summary()),
+                        "It looks like the device booted into normal firmware or IK's software DFU mode. If you want to test whether raw NXP boot mode exists, try the alternate button step above — or save this USB ID report right now and share it on GitHub.",
+                    ),
+                    UsbHintKind::OtherBootloader => (
+                        format!("Found a non-NXP bootloader ({}).", hint.summary()),
+                        "This device appears to use a different microcontroller family rather than NXP i.MX RT106x. Save the report below and share it on GitHub — knowing the exact chip family is the first step.",
+                    ),
+                };
+                line(ui, "●", theme::WARN, &headline);
+                muted(ui, detail);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if secondary(ui, true, "Save / share USB findings") {
+                        app.open(Step::Report);
+                    }
+                    ui.hyperlink_to(
+                        RichText::new(app.session.profile.issue_label).size(13.0),
+                        app.session.profile.issue_url,
+                    );
+                });
             });
             ui.add_space(6.0);
         } else {
@@ -141,17 +157,37 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                 ui.spinner();
                 ui.label(RichText::new("Waiting for the pedal in boot mode").size(14.0).color(theme::CYAN));
             });
-            muted(ui, "Nothing after ten seconds? Unplug the power and try again, holding the switch a little longer. No driver is needed.");
+            muted(ui, "Nothing after ten seconds? Unplug the power and try again, holding the button a little longer. No driver is needed.");
         }
     } else {
         line(ui, "✓", theme::OK, "Found an i.MX RT106x chip waiting in boot mode (USB 1FC9:0135).");
         match hab {
-            Some(crate::sdp::HAB_OPEN) => line(ui, "✓", theme::OK, "Secure boot is open: the probe can run from RAM."),
-            Some(h) => line(ui, "✗", theme::ERR, &format!("Secure boot is closed (status {h:08X}): the pedal only runs software signed by its maker, so the probe can't run. Please share this on {} — it matters.", app.session.profile.issue_label)),
+            Some(crate::sdp::HAB_OPEN) => {
+                line(ui, "✓", theme::OK, "Secure boot is open: the probe can run from RAM.");
+                if let Some(chip) = &app.session.chip {
+                    let lines = chip.summary_lines();
+                    if !lines.is_empty() {
+                        ui.add_space(4.0);
+                        panel(ui, theme::PANEL, |ui| {
+                            ui.label(RichText::new("Chip registers (read only)").size(12.0).strong().color(theme::CYAN));
+                            for l in lines {
+                                ui.label(RichText::new(l).size(11.5).monospace().color(theme::MUTED));
+                            }
+                        });
+                    }
+                }
+            }
+            Some(h) => {
+                line(ui, "✗", theme::ERR, &format!("Secure boot is closed (status {h:08X}): the pedal only runs software signed by its maker, so the probe can't run. Please share this on {} — it matters.", app.session.profile.issue_label));
+                ui.add_space(6.0);
+                if secondary(ui, true, "Save closed-boot report") {
+                    app.open(Step::Report);
+                }
+            }
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Checking secure boot").size(13.5));
+                    ui.label(RichText::new("Checking secure boot and chip ID").size(13.5));
                 });
             }
         }
@@ -177,7 +213,8 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
         ui.add_space(10.0);
         panel(ui, theme::CARD, |ui| {
             let (hi, lo) = base.rest_counts();
-            line(ui, "✓", theme::OK, &format!("Recorded {hi} pins resting high and {lo} resting low."));
+            let rest_adcs = base.rest_adcs().len();
+            line(ui, "✓", theme::OK, &format!("Recorded {hi} pins resting high, {lo} resting low, and {rest_adcs} resting ADC inputs."));
             if q.pins.is_empty() {
                 line(ui, "✓", theme::OK, "Nothing moved on its own.");
             } else {
@@ -451,9 +488,24 @@ pub fn found_so_far(app: &mut ProbeApp, ui: &mut egui::Ui) {
     widgets::section(ui, "Found so far");
     ui.add_space(2.0);
     let s = &app.session;
-    if s.findings.is_empty() && s.flash.is_none() && s.quiet.is_none() {
-        muted(ui, "Controls, the screen and the flash layout show up here as you go.");
+    if s.findings.is_empty() && s.flash.is_none() && s.quiet.is_none() && s.chip.is_none() && s.usb_hint.is_none() {
+        muted(ui, "Controls, chip info, the screen and the flash layout show up here as you go.");
         return;
+    }
+    if let Some(u) = &s.usb_hint {
+        widgets::section(ui, "USB device");
+        ui.label(RichText::new(u.summary()).size(12.0).color(theme::WARN));
+        ui.add_space(6.0);
+    }
+    if let Some(chip) = &s.chip {
+        let lines = chip.summary_lines();
+        if !lines.is_empty() {
+            widgets::section(ui, "Chip");
+            for l in lines.into_iter().take(2) {
+                ui.label(RichText::new(l).size(11.5).color(theme::MUTED));
+            }
+            ui.add_space(6.0);
+        }
     }
     let mut remove = None;
     for (i, f) in s.findings.iter().enumerate() {

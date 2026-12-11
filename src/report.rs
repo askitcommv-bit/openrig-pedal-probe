@@ -1,9 +1,10 @@
 //! The report the user attaches to the GitHub issue: findings only (pads, levels, timings, flash
 //! layout), never any of the pedal's memory contents.
 
-use crate::analysis::Activity;
+use crate::analysis::{Activity, RestAdc};
 use crate::flash::FlashLayout;
 use crate::flow::{Check, Finding, Session};
+use crate::sdp::{ChipInfo, UsbHint};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -15,16 +16,24 @@ pub struct Report {
     pub pedal: String,
     pub profile: String,
     pub secure_boot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb_device_seen: Option<UsbHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip: Option<ChipInfo>,
     pub cpu_mhz: Option<f64>,
     pub samples_per_s: Option<f64>,
     pub busy_at_rest: Vec<String>,
     /// Watched pins resting (high, low), and the raw levels of GPIO1..4.
     pub rest: Option<(u32, u32, [u32; 4])>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rest_adcs: Vec<RestAdc>,
     pub screen: Option<String>,
     pub first_press: Option<FirstPress>,
     pub controls: Vec<Finding>,
     pub not_me: Vec<Activity>,
     pub reference: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hardware_title: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reported_hardware: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -60,6 +69,8 @@ impl Report {
                 Some(h) => format!("closed (status {h:08X})"),
                 None => "not checked".into(),
             },
+            usb_device_seen: s.usb_hint.clone(),
+            chip: s.chip.clone(),
             cpu_mhz: s.cpu_hz.map(|h| h as f64 / 1e6),
             samples_per_s: s.sample_rate,
             busy_at_rest: s.quiet.as_ref().map(|q| q.lines()).unwrap_or_default(),
@@ -67,6 +78,7 @@ impl Report {
                 let (hi, lo) = b.rest_counts();
                 (hi, lo, b.levels)
             }),
+            rest_adcs: s.baseline.as_ref().map(|b| b.rest_adcs()).unwrap_or_default(),
             screen: s.screen.as_ref().map(|a| a.label()),
             first_press: s.sanity.as_ref().map(|a| FirstPress {
                 what: s.profile.sanity.into(),
@@ -88,6 +100,7 @@ impl Report {
                     (n.to_string(), state.to_string())
                 })
                 .collect(),
+            hardware_title: s.profile.hardware_title.into(),
             reported_hardware: s.profile.reported_hardware.iter().map(|h| (*h).to_string()).collect(),
             reported_checks: s
                 .reported_checks()
@@ -117,6 +130,9 @@ impl Report {
         }
         let _ = writeln!(m, "- Created: {} UTC", self.created_utc);
         let _ = writeln!(m, "- Secure boot: {}", self.secure_boot);
+        if let Some(u) = &self.usb_device_seen {
+            let _ = writeln!(m, "- USB device detected (non-RT106x SDP): {}", u.summary());
+        }
         if let Some(mhz) = self.cpu_mhz {
             let _ = writeln!(m, "- CPU clock in boot mode: {mhz:.0} MHz");
         }
@@ -126,6 +142,15 @@ impl Report {
         if let Some(r) = self.samples_per_s {
             let _ = writeln!(m, "- Pin reads per second: {:.1} million", r / 1e6);
         }
+        if let Some(chip) = &self.chip {
+            let lines = chip.summary_lines();
+            if !lines.is_empty() {
+                let _ = writeln!(m, "\n## Chip registers (read only over SDP)\n");
+                for l in lines {
+                    let _ = writeln!(m, "- {l}");
+                }
+            }
+        }
         if let Some((hi, lo, lv)) = self.rest {
             let _ = writeln!(m, "\n## At rest\n\n{hi} pins rest high, {lo} low. GPIO1-4 levels: {:08X} {:08X} {:08X} {:08X}", lv[0], lv[1], lv[2], lv[3]);
             if self.busy_at_rest.is_empty() {
@@ -134,6 +159,12 @@ impl Report {
                 let _ = writeln!(m, "\nMoving on its own (other chips, clocks):");
                 for l in &self.busy_at_rest {
                     let _ = writeln!(m, "- {l}");
+                }
+            }
+            if !self.rest_adcs.is_empty() {
+                let _ = writeln!(m, "\nResting ADC levels (12-bit, ~3.3 V reference):");
+                for a in &self.rest_adcs {
+                    let _ = writeln!(m, "- {}", a.describe());
                 }
             }
         }
@@ -192,7 +223,14 @@ impl Report {
             }
         }
         if !self.reported_hardware.is_empty() {
-            let _ = writeln!(m, "\n## Known hardware baseline (issue #32)\n");
+            let heading = if self.hardware_title.contains("issue #32") {
+                "Known hardware baseline (issue #32)"
+            } else if !self.hardware_title.is_empty() {
+                self.hardware_title.as_str()
+            } else {
+                "Hardware notes"
+            };
+            let _ = writeln!(m, "\n## {heading}\n");
             for h in &self.reported_hardware {
                 let _ = writeln!(m, "- {h}");
             }
@@ -300,5 +338,38 @@ mod tests {
         let path = rep.save(&dir, "r").unwrap();
         assert!(path.ends_with("r.md") && dir.join("r.json").exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tonex_plug_discovery_report_carries_usb_hint_chip_and_rest_adcs() {
+        let mut s = Session::new(&crate::profile::TONEX_PLUG, 0);
+        s.usb_hint = Some(UsbHint {
+            vid: 0x1963,
+            pid: 0x00E2,
+            product: "TONEX Plug".into(),
+            kind: crate::sdp::UsbHintKind::IkMultimedia,
+        });
+        assert!(s.can_open(crate::flow::Step::Report));
+        s.chip = Some(ChipInfo {
+            digprog: Some(0x006C_0001),
+            sbmr1: Some(0),
+            sbmr2: Some(0x0200_0011),
+            ocotp_cfg3: Some(0x0003_0000),
+            gpr17: Some(0xAAAA_5555),
+        });
+        s.on_quiet(&RunOut { res: quiet_res(), log: Vec::new() });
+        let rep = Report::build(&s, "OpenRig Pedal Probe v0.1.3", "2026-12-11 00:35:00".into());
+        let md = rep.markdown();
+        for want in [
+            "# OpenRig Pedal Probe report: TONEX Plug",
+            "USB device detected (non-RT106x SDP): USB 1963:00E2 \"TONEX Plug\"",
+            "## Chip registers (read only over SDP)",
+            "Silicon (DIGPROG): 0x006C0001 (i.MX RT106x",
+            "Resting ADC levels (12-bit, ~3.3 V reference):",
+            "## TONEX Plug notes",
+        ] {
+            assert!(md.contains(want), "missing {want:?} in\n{md}");
+        }
+        assert!(!md.contains("issue #32"));
     }
 }

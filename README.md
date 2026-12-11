@@ -1,6 +1,6 @@
 # OpenRig Pedal Probe
 
-Helps bring [OpenRig](https://askit.fun) to new pedals built on NXP i.MX RT chips — starting with the full-size **TONEX Pedal** ([issue #32](https://github.com/askitcommv-bit/openrig-tonex-one/issues/32)) and the **TONEX One+** (3.5 mm TRS MIDI + Bluetooth).
+Helps bring [OpenRig](https://askit.fun) to new pedals built on NXP i.MX RT chips — starting with the full-size **TONEX Pedal** ([issue #32](https://github.com/askitcommv-bit/openrig-tonex-one/issues/32)), **TONEX One+** (3.5 mm TRS MIDI + Bluetooth), and **TONEX Plug** (pocket headphone amp with Bluetooth).
 
 The app runs a small listen-only program from the pedal's RAM, guides you through pressing each footswitch and turning each knob, and saves a report of where every control is wired and how the flash is laid out. You attach the report to the GitHub issue; that is what OpenRig needs to support the pedal.
 
@@ -14,9 +14,9 @@ The app runs a small listen-only program from the pedal's RAM, guides you throug
 ## Using it (Windows & macOS)
 
 1. Download `OpenRig-Pedal-Probe-vX.Y.Z.exe` (Windows) or `OpenRig-Pedal-Probe-vX.Y.Z-macOS.dmg` (universal Apple Silicon + Intel, macOS 11+) from the Releases page and run it. *(On macOS, first launch needs System Settings > Privacy & Security > Open Anyway since test builds are ad-hoc signed.)*
-2. Put the pedal in boot mode as the app shows (TONEX Pedal: hold footswitch B while plugging in power; TONEX One+: hold the stomp switch while plugging in USB-C).
-3. Follow the steps. The whole run takes about five minutes.
-4. Save the report and attach both files (`.md` and `.json`) to issue #32 (or a new issue for TONEX One+).
+2. Put the pedal in boot mode as the app shows (TONEX Pedal: hold footswitch B while plugging in power; TONEX One+: hold the stomp switch while plugging in USB-C; TONEX Plug: power off, hold Volume+ + Preset Up + Power, then plug in USB-C).
+3. Follow the steps (or save the USB discovery report straight from Step 1 if a non-RT106x chip or IK DFU device is detected). A full run takes about five minutes.
+4. Save the report and attach both files (`.md` and `.json`) to issue #32 (or a new issue for TONEX One+ / TONEX Plug).
 
 ## Building
 
