@@ -11,7 +11,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 workspace=$(cd "$root/.." && pwd)
 
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r' | head -n 1)
 [ -n "$version" ] || { echo "No package version in Cargo.toml" >&2; exit 1; }
 
 stem="OpenRig-Pedal-Probe-v$version-linux-x86_64"
