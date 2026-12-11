@@ -339,7 +339,8 @@ impl RigModule for ProbeApp {
     }
 
     fn source_build() -> Option<openrig_core::updater::SourceBuild> {
-        openrig_core::source_build!("openrig-pedal-probe")
+        // Shipped as prebuilt Linux release tarballs: never embed CARGO_MANIFEST_DIR in the binary.
+        None
     }
 
     fn init(cc: &eframe::CreationContext<'_>, shell: &mut CoreShell) -> Self {

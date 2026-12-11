@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.5 (2026-12-11)
+
+- **Linux release packaging fix:** stopped embedding `CARGO_MANIFEST_DIR` in Linux prebuilt release binaries (`source_build() -> None`) and ordered `RUSTFLAGS` `--remap-path-prefix` broad → specific so `scan_paths.py` passes cleanly and Linux `x86_64` tarballs attach automatically to releases.
+
 ## v0.1.4 (2026-12-11)
 
 - **Android support (arm64 APK over USB OTG):** native USB host SDP HID transport via `openrig-usb` (`OpenRigUsb`) with USB-OTG permission prompts, zero-permission USB VID:PID discovery (for TONEX Plug / non-RT106x devices), post-JUMP ROM report drain so the probe hands off cleanly on Android, Android native text dialogs (`TextField`), native Share Sheet export (`Share report`), DocumentsProvider access in Android's Files app, and responsive narrow-screen layout for phones & portrait tablets.

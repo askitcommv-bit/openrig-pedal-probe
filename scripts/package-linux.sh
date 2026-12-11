@@ -17,7 +17,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 stem="OpenRig-Pedal-Probe-v$version-linux-x86_64"
 exe=openrig-pedal-probe
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-export RUSTFLAGS="--remap-path-prefix=$workspace=openrig --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$HOME=home"
+# Ordered broad -> specific (rustc applies the last matching --remap-path-prefix).
+export RUSTFLAGS="--remap-path-prefix=$HOME=home --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$workspace=openrig"
 
 cargo build --release --locked --bin "$exe"
 bin="target/release/$exe"
