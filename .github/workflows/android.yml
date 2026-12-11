@@ -71,6 +71,9 @@ jobs:
             echo "OPENRIG_ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
           fi
 
+      - name: Sync Cargo.lock to checked-out core/
+        run: cargo metadata --format-version 1 > /dev/null
+
       - name: Build Android APK
         shell: pwsh
         run: ./scripts/package-android.ps1
