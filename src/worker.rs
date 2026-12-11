@@ -159,7 +159,12 @@ impl Backend for UsbBackend {
     }
 
     fn hab(&mut self) -> Result<BootInfo> {
-        let mut s = sdp::connect(Duration::from_secs(2))?;
+        let wait = if cfg!(target_os = "android") {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(2)
+        };
+        let mut s = sdp::connect(wait)?;
         let hab = s.read_status()?;
         let chip = if hab == sdp::HAB_OPEN { ChipInfo::read_over_sdp(&mut s) } else { None };
         Ok(BootInfo { hab, chip })
@@ -168,7 +173,12 @@ impl Backend for UsbBackend {
     fn run(&mut self, ctrl: &Ctrl, progress: &mut dyn FnMut(String, Option<f32>)) -> Result<RunOut> {
         progress("Loading the probe into the pedal's RAM".into(), None);
         {
-            let mut s = sdp::connect(Duration::from_secs(3))?;
+            let wait = if cfg!(target_os = "android") {
+                Duration::from_secs(15)
+            } else {
+                Duration::from_secs(3)
+            };
+            let mut s = sdp::connect(wait)?;
             let hab = s.read_status()?;
             if hab != sdp::HAB_OPEN {
                 bail!(

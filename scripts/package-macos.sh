@@ -28,7 +28,7 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     rustup target add "$target" >/dev/null
     env -u MACOS_SIGN_IDENTITY -u APPLE_ID -u APPLE_TEAM_ID -u APPLE_APP_PASSWORD \
         -u MACOS_CERT_P12_BASE64 -u MACOS_CERT_PASSWORD \
-        cargo build --release --locked --target "$target"
+        cargo build --release --locked --target "$target" --bin "$exe"
 done
 
 work="target/macos-package"

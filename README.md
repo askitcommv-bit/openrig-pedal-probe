@@ -11,16 +11,20 @@ The app runs a small listen-only program from the pedal's RAM, guides you throug
 - **Layout facts only.** The flash scan keeps the chip ID, size, where boot images sit and which blocks are in use. The contents are never copied to the computer and never examined.
 - **No driver needed.** The boot ROM shows up as a standard USB HID device.
 
-## Using it (Windows & macOS)
+## Using it (Windows, macOS, Linux & Android)
 
-1. Download `OpenRig-Pedal-Probe-vX.Y.Z.exe` (Windows) or `OpenRig-Pedal-Probe-vX.Y.Z-macOS.dmg` (universal Apple Silicon + Intel, macOS 11+) from the Releases page and run it. *(On macOS, first launch needs System Settings > Privacy & Security > Open Anyway since test builds are ad-hoc signed.)*
+1. Download the build for your platform from the Releases page:
+   - **Windows:** `OpenRig-Pedal-Probe-vX.Y.Z.exe`
+   - **macOS (Apple Silicon & Intel, macOS 11+):** `OpenRig-Pedal-Probe-vX.Y.Z-macOS.dmg` *(first launch needs System Settings > Privacy & Security > Open Anyway since test builds are ad-hoc signed)*
+   - **Linux (`x86_64`):** `OpenRig-Pedal-Probe-vX.Y.Z-linux-x86_64.tar.gz` *(includes `99-openrig-pedal-probe.rules` for non-root `/dev/hidraw*` access)*
+   - **Android (arm64, Android 8+ over USB OTG):** `OpenRig-Pedal-Probe-vX.Y.Z-android.N.apk` *(tap OK / Always on Android's USB permission dialog when the pedal enters boot mode)*
 2. Put the pedal in boot mode as the app shows (TONEX Pedal: hold footswitch B while plugging in power; TONEX One+: hold the stomp switch while plugging in USB-C; TONEX Plug: power off, hold Volume+ + Preset Up + Power, then plug in USB-C).
 3. Follow the steps (or save the USB discovery report straight from Step 1 if a non-RT106x chip or IK DFU device is detected). A full run takes about five minutes.
 4. Save the report and attach both files (`.md` and `.json`) to issue #32 (or a new issue for TONEX One+ / TONEX Plug).
 
 ## Building
 
-- App: Rust (stable). `cargo build --release`, or `scripts\package.ps1` for a release build with no local paths inside (it also rebuilds the probe and scans the result).
+- App: Rust (stable). `cargo build --release`, `scripts\package.ps1` (Windows), `sh scripts/package-macos.sh` (macOS), `sh scripts/package-linux.sh` (Linux), or `scripts\package-android.ps1` (Android arm64 APK via `core/packaging/android/build-apk.ps1`).
 - Probe firmware (`fw/`): C, built with the ARM GCC from PlatformIO: `python fw/build.py`. The built `fw/build/probe.bin` is committed, so building the app alone needs no ARM toolchain.
 - Tests: `cargo test`. `OPENRIG_PROBE_DEMO=1` runs the app against a pretend pedal (it says DEMO on screen); a scene name (`connect`, `quiet`, `sanity`, `controls`, `flash`, `report`) opens it part-way through, for screenshots.
 

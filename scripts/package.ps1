@@ -21,7 +21,7 @@ $workspace = (Resolve-Path "..").Path
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
 $env:RUSTFLAGS = "--remap-path-prefix=$workspace=openrig --remap-path-prefix=$cargoHome=cargo --remap-path-prefix=$env:USERPROFILE=home"
 $env:CARGO_TARGET_DIR = Join-Path $root "target\package"
-cargo build --release --locked
+cargo build --release --locked --bin openrig-pedal-probe
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 $built = Join-Path $env:CARGO_TARGET_DIR "release\openrig-pedal-probe.exe"
 

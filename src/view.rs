@@ -6,7 +6,7 @@ use crate::flow::{Check, ScreenAnswer, Step};
 use crate::profile;
 use crate::sdp::UsbHintKind;
 use eframe::egui::{self, CornerRadius, RichText};
-use openrig_core::{theme, widgets};
+use openrig_core::{text_field::TextField, theme, widgets};
 
 fn title(ui: &mut egui::Ui, n: usize, text: &str) {
     ui.label(RichText::new(format!("STEP {n}")).size(11.0).strong().color(theme::CYAN));
@@ -88,7 +88,7 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
     title(ui, n, "Put the pedal in boot mode");
     para(ui, "Its own software stays off; the pedal waits for this app instead. Nothing is installed on it.");
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Pedal").size(13.0).color(theme::MUTED));
         for p in profile::ALL {
             let on = app.session.profile.id == p.id;
@@ -187,7 +187,12 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Checking secure boot and chip ID").size(13.5));
+                    let msg = if crate::sdp::waiting_for_permission() {
+                        "Waiting for Android USB permission — tap OK (and Always to avoid re-asking)"
+                    } else {
+                        "Checking secure boot and chip ID"
+                    };
+                    ui.label(RichText::new(msg).size(13.5));
                 });
             }
         }
@@ -256,7 +261,12 @@ fn screen(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
         if ui.add(egui::SelectableLabel::new(on, RichText::new("Something else:").size(14.0))).clicked() {
             app.session.screen = Some(ScreenAnswer::Other(app.screen_other.clone()));
         }
-        if ui.add(egui::TextEdit::singleline(&mut app.screen_other).hint_text("what you see").background_color(theme::CARD).desired_width(300.0)).changed() {
+        let out = TextField::singleline(&mut app.screen_other)
+            .title("What the screen shows")
+            .hint("what you see")
+            .with(|te| te.background_color(theme::CARD).desired_width(300.0))
+            .show(ui);
+        if out.response.changed() || out.submitted {
             app.session.screen = Some(ScreenAnswer::Other(app.screen_other.clone()));
         }
     });
@@ -384,7 +394,11 @@ fn name_picker(app: &mut ProbeApp, ui: &mut egui::Ui) {
             }
         }
     });
-    ui.add(egui::TextEdit::singleline(&mut app.name_input).hint_text("or type its name").background_color(theme::BG).desired_width(260.0));
+    TextField::singleline(&mut app.name_input)
+        .title("Control name")
+        .hint("or type its name")
+        .with(|te| te.background_color(theme::BG).desired_width(260.0))
+        .show(ui);
 }
 
 fn flash(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
@@ -442,21 +456,23 @@ fn report(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
     para(ui, "Everything found, ready to share. It holds pad names, levels, timings and the flash layout: none of the pedal's memory contents.");
     ui.add_space(8.0);
     ui.label(RichText::new("Anything else worth knowing?").size(13.0).color(theme::MUTED));
-    ui.add(
-        egui::TextEdit::multiline(&mut app.session.notes)
-            .hint_text("The pedal's firmware version, something odd you noticed…")
-            .desired_rows(3)
-            .background_color(theme::CARD)
-            .desired_width(f32::INFINITY),
-    );
+    TextField::multiline(&mut app.session.notes)
+        .title("Notes")
+        .hint("The pedal's firmware version, something odd you noticed…")
+        .with(|te| te.desired_rows(3).background_color(theme::CARD).desired_width(f32::INFINITY))
+        .show(ui);
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if primary(ui, true, "Save report") {
             app.save_report();
         }
         if secondary(ui, true, "Copy as text") {
             ui.ctx().copy_text(app.build_report().markdown());
             app.copied_at = Some(std::time::Instant::now());
+        }
+        #[cfg(target_os = "android")]
+        if secondary(ui, true, "Share report") {
+            let _ = openrig_core::platform::share_text("OpenRig Pedal Probe report", &app.build_report().markdown());
         }
         if app.copied_at.is_some_and(|t| t.elapsed().as_secs() < 3) {
             ui.label(RichText::new("Copied").color(theme::OK));
@@ -466,11 +482,18 @@ fn report(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
         ui.add_space(6.0);
         panel(ui, theme::OK.gamma_multiply(0.10), |ui| {
             line(ui, "✓", theme::OK, &format!("Saved {} and the matching .json.", p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Attach both files to").size(13.5));
                 ui.hyperlink_to(RichText::new(app.session.profile.issue_label).size(13.5), app.session.profile.issue_url);
+                #[cfg(not(target_os = "android"))]
                 if ui.button("Show in folder").clicked() {
                     let _ = openrig_core::store::show_in_folder(&p);
+                }
+                #[cfg(target_os = "android")]
+                if ui.button("Open reports folder").clicked() {
+                    if let Some(dir) = p.parent() {
+                        let _ = openrig_core::platform::open_folder(dir);
+                    }
                 }
             });
         });

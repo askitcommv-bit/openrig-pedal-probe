@@ -242,6 +242,33 @@ impl ProbeApp {
         });
     }
 
+    fn compact_steps_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("steps_compact").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let steps = self.session.steps();
+                for (n, step) in steps.iter().enumerate() {
+                    let current = self.session.step == *step;
+                    let done = self.session.done(*step);
+                    let open = self.session.can_open(*step) && self.busy.is_none();
+                    let label = if done {
+                        format!("✓ {}", step.title())
+                    } else {
+                        format!("{}. {}", n + 1, step.title())
+                    };
+                    let r = ui.add_enabled(
+                        open || current,
+                        egui::SelectableLabel::new(current, RichText::new(label).size(12.5)),
+                    );
+                    if r.clicked() && open {
+                        self.open(*step);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        });
+    }
+
     fn found_panel(&mut self, ctx: &egui::Context) {
         egui::SidePanel::right("found").exact_width(300.0).resizable(false).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
@@ -367,14 +394,20 @@ impl RigModule for ProbeApp {
         }
         self.top_bar(ctx, shell);
         self.status_bar(ctx, shell);
-        self.steps_panel(ctx);
-        self.found_panel(ctx);
+        let narrow = ctx.screen_rect().width() < 780.0;
+        if narrow {
+            self.compact_steps_bar(ctx);
+        } else {
+            self.steps_panel(ctx);
+            self.found_panel(ctx);
+        }
+        let pad_x = if narrow { 14 } else { 28 };
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(theme::BG).inner_margin(Margin { left: 28, right: 0, top: 20, bottom: 0 }))
+            .frame(egui::Frame::NONE.fill(theme::BG).inner_margin(Margin { left: pad_x, right: 0, top: 16, bottom: 0 }))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                     // The scroll area spans to the panel's right edge: keep a gutter there.
-                    let w = (ui.available_width() - 28.0).min(760.0);
+                    let w = (ui.available_width() - pad_x as f32).min(760.0);
                     ui.set_max_width(w);
                     ui.add_space(0.0);
                     crate::view::current_step(self, ui);

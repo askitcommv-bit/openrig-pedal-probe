@@ -121,8 +121,9 @@ impl<T: HidReports> Sdp<T> {
         cmd[1] = CMD_JUMP_ADDRESS;
         cmd[2..6].copy_from_slice(&addr.to_be_bytes());
         self.send_cmd(cmd)?;
-        // The ROM jumps straight to the IVT entry and drops USB HID with no reply; never issue a
-        // post-jump read that could wedge on HID teardown.
+        // On desktop, the OS HID driver drains the ROM's post-JUMP report automatically; on Android
+        // `after_jump` reads it so the ROM actually transfers control before USB detaches.
+        self.hid.after_jump();
         std::thread::sleep(Duration::from_millis(80));
         Ok(())
     }

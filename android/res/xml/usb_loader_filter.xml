@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NXP i.MX RT106x boot ROM Serial Downloader over USB HID (VID 0x1FC9 = 8137, PID 0x0135 = 309). -->
+<resources>
+    <usb-device vendor-id="8137" product-id="309" />
+</resources>

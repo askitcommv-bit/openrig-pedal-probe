@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.4 (2026-12-11)
+
+- **Android support (arm64 APK over USB OTG):** native USB host SDP HID transport via `openrig-usb` (`OpenRigUsb`) with USB-OTG permission prompts, zero-permission USB VID:PID discovery (for TONEX Plug / non-RT106x devices), post-JUMP ROM report drain so the probe hands off cleanly on Android, Android native text dialogs (`TextField`), native Share Sheet export (`Share report`), DocumentsProvider access in Android's Files app, and responsive narrow-screen layout for phones & portrait tablets.
+- **Linux release packaging & CI (`linux.yml`):** automated `OpenRig-Pedal-Probe-vX.Y.Z-linux-x86_64.tar.gz` + `.sha256` builds with bundled `99-openrig-pedal-probe.rules` udev rule.
+
 ## v0.1.3 (2026-12-11)
 
 - **TONEX Plug discovery profile**: strictly listen-only profile (`drive_hi = 0`) for the battery-powered TONEX Plug (IK000202), with Plug-specific recovery/boot instructions and control presets (`Preset Up/Down`, `Volume +/-`, `Power`, headphone/input jack detect, Bluetooth).

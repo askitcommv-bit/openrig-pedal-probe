@@ -123,6 +123,11 @@ pub fn is_present() -> bool {
     transport::is_present()
 }
 
+/// On Android, true while the USB permission prompt is waiting for the user to approve the loader.
+pub fn waiting_for_permission() -> bool {
+    transport::waiting_for_permission()
+}
+
 /// If no RT106x SDP loader is attached, returns another relevant USB device (other NXP boot ROM,
 /// IK Multimedia normal/DFU device, or another common MCU bootloader).
 pub fn usb_hint() -> Option<UsbHint> {

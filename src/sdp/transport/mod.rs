@@ -9,6 +9,8 @@ use anyhow::Result;
 pub trait HidReports {
     fn write_report(&mut self, payload: &[u8]) -> Result<()>;
     fn read_report(&mut self, timeout_ms: u32) -> Result<Vec<u8>>;
+    /// Optional post-JUMP hook (on Android, drains the ROM's HAB report so it actually jumps).
+    fn after_jump(&mut self) {}
 }
 
 /// Another relevant USB device seen while waiting for an i.MX RT106x SDP loader (`1FC9:0135`).
@@ -145,7 +147,17 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{is_present, open, usb_hint, HidSdp};
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::{is_present, open, usb_hint, waiting_for_permission, HidSdp};
+
+#[cfg(not(target_os = "android"))]
+pub fn waiting_for_permission() -> bool {
+    false
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
 mod unsupported {
     use super::{HidReports, UsbHint};
     use anyhow::{anyhow, Result};
@@ -173,7 +185,7 @@ mod unsupported {
         Some(Err(anyhow!("OpenRig Pedal Probe SDP HID is not supported on this platform")))
     }
 }
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
 pub use unsupported::{is_present, open, usb_hint, HidSdp};
 
 #[cfg(test)]
