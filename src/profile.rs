@@ -57,6 +57,11 @@ pub struct Profile {
     /// does the same (a knob power rail).
     pub drive_hi: [u32; 4],
     pub drive_note: &'static str,
+    /// Optional verified rail enable pad(s) the user can toggle on Step 1 (never set for unknown pins).
+    pub optional_drive_hi: [u32; 4],
+    pub optional_drive_default: bool,
+    pub optional_drive_label: &'static str,
+    pub optional_drive_note: &'static str,
     pub flash_seen: &'static [FlashSeen],
 }
 
@@ -93,22 +98,28 @@ pub const TONEX_PEDAL: Profile = Profile {
     known: &[],
     hardware_title: "Known so far (issue #32)",
     reported_hardware: &[
-        "Main PCB 125-202-1-12: MIMXRT1061 @ 600 MHz, 32 MB SDRAM (W9825G6KH-6), 2x 16 MB QSPI Flash (W25Q128JV-IM)",
-        "Audio: LPI2C2 (GPIO_B0_04/05) hosts TI PCM1863 ADC (0x4A, I2S Master), TI PCM1789 DAC (0x4C, RST GPIO_B0_00 HIGH), and 24Cxx EEPROM (0x53)",
+        "Main PCB 125-202-1-12: MIMXRT1061 @ 600 MHz, 32 MB SDRAM (SEMC_BR0 0x8000001B), 16 MB QSPI Flash (W25Q128JV-IM)",
+        "Audio & I2C: LPI2C2 (B0_04/05) hosts TI PCM1863 ADC (0x4A), TI PCM1789 DAC (0x4C, RST B0_00 HIGH), 24Cxx EEPROM (0x53); LPI2C3 (AD_B1_07/06) hosts 0x2C (peeked read-only in v0.1.7)",
+        "MIDI DIN In confirmed: GPIO_SD_B0_05 (LPUART8_RX); paired with GPIO_SD_B0_04 (LPUART8_TX)",
         "Coupled SAI1 pins: B0_13 <-> B0_01 (MCLK), B0_14 <-> AD_B0_04 (WCLK / Footswitch B), B0_15 <-> AD_B0_05 (BCLK - never drive AD_B0_05 as output)",
         "Front-panel PCB 125-204-1-04: NXP MIMXRT1011DAE5A + 2 MB W25Q16JV flash + 12x 74HC595 drivers over 20-pin FFC (TP14..TP143)",
     ],
     reported_controls: &[
         Known { name: "Footswitch B", signals: &[Signal::Pin(21)] },
+        Known { name: "MIDI DIN In", signals: &[Signal::Pin(64 + 17)] },
         Known { name: "EXT. CONTROL", signals: &[Signal::Pin(32 + 25), Signal::Adc(9)] },
     ],
-    controls_hint: "TONEX Pedal tip: to map MIDI DIN In (H11L1), plug any MIDI controller into MIDI IN and press keys or turn a knob during a 5 s window. Also test EXT. CONTROL, Footswitches A & C, and the front knobs — any serial/SPI burst from the front-panel MIMXRT1011 is captured automatically.",
+    controls_hint: "TONEX Pedal v0.1.7 tip: Quiet listen and every Controls step now snapshot LPI2C3 0x2C (16 raw read-only bytes, zero writes). Please test Footswitch A, Footswitch C, and the front-panel knobs/encoders so we see if LPI2C3 0x2C or GPIO_AD_B1_08 responds!",
     issue_url: "https://github.com/askitcommv-bit/openrig-tonex-one/issues/32",
     issue_label: "issue #32 on GitHub",
     watch: WATCH_ALL,
     adc_mask: ADC_ALL,
     drive_hi: [0; 4],
     drive_note: "",
+    optional_drive_hi: [0, 1 << 25, 0, 0], // GPIO_B1_09 (EXT. CONTROL power, verified in #32; NEVER AD_B0_05!)
+    optional_drive_default: false,
+    optional_drive_label: "Power EXT. CONTROL jack (GPIO_B1_09 - verified in #32)",
+    optional_drive_note: "Leave OFF for normal runs; enable only when testing an expression pedal plugged into EXT. CONTROL.",
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -149,6 +160,10 @@ pub const TONEX_ONE: Profile = Profile {
     adc_mask: ADC_ALL,
     drive_hi: [1 << 5, 0, 0, 0],
     drive_note: "Switches the knobs' power on (GPIO_AD_B0_05), as OpenRig's firmware does.",
+    optional_drive_hi: [0; 4],
+    optional_drive_default: false,
+    optional_drive_label: "",
+    optional_drive_note: "",
     flash_seen: &[(0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)")],
 };
 
@@ -179,20 +194,24 @@ pub const TONEX_ONE_PLUS: Profile = Profile {
     known: &[],
     hardware_title: "Known so far (issue #36)",
     reported_hardware: &[
-        "Compact micro-pedal with MIMXRT1061 (HAB open), 16 MB Winbond W25Q128JV-IM flash, USB-C, 3.5 mm TRS MIDI (Type A), and Bluetooth",
-        "Stomp switch confirmed on GPIO_B1_08 (GPIO2_IO24, active-LOW) + GPIO_AD_B0_04 (GPIO1_IO04, boot strap) - same as original ToneX One",
-        "Listen-only discovery mode: drives zero pins, classifies external pull-ups/pull-downs, scans open-drain I2C buses, and uses weak 47k internal pull-ups on floating pads during button steps",
+        "MIMXRT1061 (HAB open), 32 MB SDRAM (SEMC_BR0 0x8000001B), 16 MB Winbond W25Q128JV-IM flash",
+        "Audio & I2C confirmed in v0.1.6: LPI2C2_ALT (SD_B1_11/10) hosts AK4619VN audio codec (0x10) + 24Cxx EEPROM (0x53) - same as original ToneX One",
+        "Stomp switch confirmed: GPIO_B1_08 (active-LOW) + GPIO_AD_B0_04 (boot strap); pull-up/down map matches ToneX One plus new pull-ups GPIO_B0_07 & GPIO_EMC_41",
     ],
     reported_controls: &[
         Known { name: "Stomp switch", signals: &[Signal::Pin(32 + 24), Signal::Pin(4)] },
     ],
-    controls_hint: "TONEX One+ tip: v0.1.6 automatically classifies pull-ups/pull-downs, scans open-drain I2C buses for the audio codec, and enables weak internal pull-ups on floating pads during button steps (ALT / Bluetooth). To map 3.5 mm TRS MIDI In, send MIDI notes/CC into MIDI IN during a 5 s window.",
+    controls_hint: "TONEX One+ v0.1.7 tip: with the 3.3 V UI/Pot rail (GPIO_AD_B0_05) enabled on Step 1, test Volume, Bass, Mid, Treble, ALT, Bluetooth pairing, and sending MIDI notes/CC into the 3.5 mm TRS MIDI In jack!",
     issue_url: "https://github.com/askitcommv-bit/openrig-tonex-one/issues/36",
     issue_label: "issue #36 on GitHub",
     watch: WATCH_ALL,
     adc_mask: ADC_ALL,
     drive_hi: [0; 4],
     drive_note: "",
+    optional_drive_hi: [1 << 5, 0, 0, 0], // GPIO_AD_B0_05 (3.3 V UI/Pot/ALT/MIDI rail, verified safe via v0.1.6)
+    optional_drive_default: true,
+    optional_drive_label: "Power 3.3 V UI / knob / MIDI rail (GPIO_AD_B0_05)",
+    optional_drive_note: "Verified safe by v0.1.6 (AK4619VN I2S Slave + ToneX One pull-down map). Wakes up the 4 knobs, ALT button, and 3.5 mm TRS MIDI optocoupler.",
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -237,6 +256,10 @@ pub const TONEX_PLUG: Profile = Profile {
     adc_mask: ADC_ALL,
     drive_hi: [0; 4],
     drive_note: "",
+    optional_drive_hi: [0; 4],
+    optional_drive_default: false,
+    optional_drive_label: "",
+    optional_drive_note: "",
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -276,6 +299,11 @@ mod tests {
         assert!(!TONEX_ONE_PLUS.is_reference());
         assert_eq!(TONEX_ONE_PLUS.drive_hi, [0; 4]);
         assert!(!TONEX_ONE_PLUS.has_screen);
+        // Critical safety guard: AD_B0_05 is coupled to SAI1_BCLK on full-size TONEX Pedal.
+        assert_eq!(TONEX_PEDAL.drive_hi[0] & (1 << 5), 0);
+        assert_eq!(TONEX_PEDAL.optional_drive_hi[0] & (1 << 5), 0);
+        assert!(!TONEX_PEDAL.optional_drive_default);
+        assert_eq!(TONEX_PLUG.optional_drive_hi, [0; 4]);
         assert_eq!(by_id("tonex-plug").id, TONEX_PLUG.id);
         assert!(!TONEX_PLUG.is_reference());
         assert_eq!(TONEX_PLUG.drive_hi, [0; 4]);

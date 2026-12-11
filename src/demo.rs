@@ -14,7 +14,7 @@ const HZ: u32 = 528_000_000;
 fn base(seq: u32, mode: u32, window_ms: u32) -> Res {
     let cycles = HZ / 1000 * window_ms;
     let mut r = Res {
-        fw_version: 0x200,
+        fw_version: 0x201,
         mode,
         seq,
         status: 0,
@@ -53,6 +53,7 @@ fn base(seq: u32, mode: u32, window_ms: u32) -> Res {
         },
         fl_dcd_len: 184,
         fl_sdram_br0: 0x8000_001B,
+        i2c_peeks: Vec::new(),
     };
     for c in 0..21usize {
         let level: u16 = [1830, 40, 4090, 2210, 980, 12, 3010, 2048, 3300, 640, 4080, 25, 1500, 2600, 3500, 210][c % 16];

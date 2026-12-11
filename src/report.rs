@@ -1,7 +1,7 @@
 //! The report the user attaches to the GitHub issue: findings only (pads, levels, timings, flash
 //! layout), never any of the pedal's memory contents.
 
-use crate::analysis::{Activity, I2cBusFinding, PullMap, RestAdc};
+use crate::analysis::{Activity, I2cBusFinding, I2cPeekFinding, PullMap, RestAdc};
 use crate::flash::FlashLayout;
 use crate::flow::{Check, Finding, Session};
 use crate::sdp::{ChipInfo, UsbHint};
@@ -31,6 +31,10 @@ pub struct Report {
     pub pull_map: Option<PullMap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub i2c_buses: Vec<I2cBusFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub i2c_peeks: Vec<I2cPeekFinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optional_drive_enabled: Option<String>,
     pub screen: Option<String>,
     pub first_press: Option<FirstPress>,
     pub controls: Vec<Finding>,
@@ -85,6 +89,9 @@ impl Report {
             rest_adcs: s.baseline.as_ref().map(|b| b.rest_adcs()).unwrap_or_default(),
             pull_map: s.pull_map.clone(),
             i2c_buses: s.i2c_buses.clone(),
+            i2c_peeks: s.i2c_peeks.clone(),
+            optional_drive_enabled: (s.optional_drive && !s.profile.optional_drive_label.is_empty())
+                .then(|| s.profile.optional_drive_label.to_string()),
             screen: s.screen.as_ref().map(|a| a.label()),
             first_press: s.sanity.as_ref().map(|a| FirstPress {
                 what: s.profile.sanity.into(),
@@ -138,6 +145,9 @@ impl Report {
         let _ = writeln!(m, "- Secure boot: {}", self.secure_boot);
         if let Some(u) = &self.usb_device_seen {
             let _ = writeln!(m, "- USB device detected (non-RT106x SDP): {}", u.summary());
+        }
+        if let Some(opt) = &self.optional_drive_enabled {
+            let _ = writeln!(m, "- Optional rail enabled: {opt}");
         }
         if let Some(mhz) = self.cpu_mhz {
             let _ = writeln!(m, "- CPU clock in boot mode: {mhz:.0} MHz");
@@ -201,6 +211,12 @@ impl Report {
             let _ = writeln!(m, "\n## I2C bus scan (read-only, open-drain)\n");
             for b in &self.i2c_buses {
                 let _ = writeln!(m, "- {}", b.describe());
+            }
+            if !self.i2c_peeks.is_empty() {
+                let _ = writeln!(m, "\nRead-only 16-byte raw I2C snapshots (zero writes, non-EEPROM):");
+                for pk in &self.i2c_peeks {
+                    let _ = writeln!(m, "- {}", pk.describe());
+                }
             }
         }
         if let Some(s) = &self.screen {

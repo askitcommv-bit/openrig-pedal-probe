@@ -2111,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "openrig-core"
-version = "1.32.0"
+version = "1.33.3"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -2131,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "openrig-midi"
-version = "0.7.0"
+version = "0.7.3"
 dependencies = [
  "dispatch2",
  "jni 0.21.1",
@@ -2149,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "openrig-pedal-probe"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "eframe",

@@ -149,6 +149,7 @@ pub fn i2c_addr_hint(addr: u8) -> &'static str {
         0x11..=0x13 => "AKM audio codec (alt addr)",
         0x18 => "TI TLV320AIC audio codec",
         0x1A | 0x1B => "Wolfson/Cirrus audio codec (WM8731 / CS42xx)",
+        0x2C => "digital pot / front-panel I2C slave (seen on TONEX Pedal LPI2C3)",
         0x3C | 0x3D => "SSD1306 / SH1106 OLED display",
         0x4A => "TI PCM1863 ADC (as on full-size TONEX Pedal)",
         0x4B => "TI PCM186x ADC (alt addr)",
@@ -217,6 +218,64 @@ impl I2cBusFinding {
             })
             .collect();
         format!("{} [{}]: {}", self.bus, self.pins, list.join(", "))
+    }
+}
+
+/// Strictly read-only 16-byte raw I2C snapshot taken before and after a listen window.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct I2cPeekFinding {
+    pub bus: String,
+    pub pins: String,
+    pub addr: u8,
+    pub pre_ok: bool,
+    pub post_ok: bool,
+    pub changed: bool,
+    pub pre: Vec<u8>,
+    pub post: Vec<u8>,
+}
+
+fn hex_bytes(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ")
+}
+
+impl I2cPeekFinding {
+    pub fn from_res(res: &Res) -> Vec<I2cPeekFinding> {
+        res.i2c_peeks
+            .iter()
+            .filter_map(|pk| {
+                let &(bus, pins) = I2C_BUS_META.get(pk.bus as usize)?;
+                Some(I2cPeekFinding {
+                    bus: bus.to_string(),
+                    pins: pins.to_string(),
+                    addr: pk.addr,
+                    pre_ok: pk.flags & 1 != 0,
+                    post_ok: pk.flags & 2 != 0,
+                    changed: pk.flags & 4 != 0,
+                    pre: pk.pre.to_vec(),
+                    post: pk.post.to_vec(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn describe(&self) -> String {
+        let hint = i2c_addr_hint(self.addr);
+        let label = if hint.is_empty() {
+            format!("{} 0x{:02X}", self.bus, self.addr)
+        } else {
+            format!("{} 0x{:02X} ({hint})", self.bus, self.addr)
+        };
+        if self.changed {
+            format!(
+                "{label}: CHANGED [{}] -> [{}]",
+                hex_bytes(&self.pre),
+                hex_bytes(&self.post)
+            )
+        } else if self.pre_ok {
+            format!("{label}: raw read [{}] (steady)", hex_bytes(&self.pre))
+        } else {
+            format!("{label}: raw read NACKed")
+        }
     }
 }
 
@@ -326,6 +385,9 @@ impl AdcHit {
 pub struct Activity {
     pub pins: Vec<PinHit>,
     pub adcs: Vec<AdcHit>,
+    /// Non-EEPROM I2C devices whose read-only raw bytes changed across the listen window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub i2c_changes: Vec<I2cPeekFinding>,
     /// Pins that were already busy at rest and moved again (not reported).
     pub busy_moved: u32,
 }
@@ -335,7 +397,7 @@ const ADC_MIN_SPAN: u16 = 150;
 
 impl Activity {
     pub fn is_empty(&self) -> bool {
-        self.pins.is_empty() && self.adcs.is_empty()
+        self.pins.is_empty() && self.adcs.is_empty() && self.i2c_changes.is_empty()
     }
 
     pub fn signals(&self) -> Vec<Signal> {
@@ -350,6 +412,9 @@ impl Activity {
                 continue;
             }
             out.push(p.describe());
+        }
+        for pk in &self.i2c_changes {
+            out.push(format!("I2C {}", pk.describe()));
         }
         out
     }
@@ -410,6 +475,10 @@ impl Activity {
             seen_pads.push(a.pad.clone());
             !dup
         });
+        act.i2c_changes = I2cPeekFinding::from_res(res)
+            .into_iter()
+            .filter(|pk| pk.changed)
+            .collect();
         act
     }
 }
@@ -480,6 +549,7 @@ pub(crate) mod tests {
             i2c_ack: [[0; 4]; crate::abi::I2C_BUSES],
             fl_dcd_len: 0,
             fl_sdram_br0: 0,
+            i2c_peeks: Vec::new(),
         }
     }
 
@@ -589,5 +659,19 @@ pub(crate) mod tests {
         assert_eq!(buses[1].addrs, vec![0x10, 0x53]);
         assert!(buses[1].describe().contains("AK4619VN"));
         assert!(buses[1].describe().contains("24Cxx"));
+
+        r.i2c_peeks.push(crate::abi::I2cPeek {
+            bus: 3, // LPI2C3
+            addr: 0x2C,
+            flags: 0b111, // pre_ok | post_ok | changed
+            pre: [0x80; 16],
+            post: [0x42; 16],
+        });
+        let base = Baseline::from_res(&quiet_res(), crate::pads::WATCH_ALL);
+        let act = Activity::diff(&r, &base);
+        assert!(!act.is_empty());
+        assert_eq!(act.i2c_changes.len(), 1);
+        assert!(act.lines()[0].contains("LPI2C3 0x2C"));
+        assert!(act.lines()[0].contains("CHANGED"));
     }
 }

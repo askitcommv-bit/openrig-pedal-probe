@@ -283,8 +283,19 @@ static inline void od_hi(uint8_t p, uint8_t b) { FGPIO_GDIR(p) &= ~(1u << b); }
 static inline void od_lo(uint8_t p, uint8_t b) { FGPIO_DR(p) &= ~(1u << b); FGPIO_GDIR(p) |= (1u << b); }
 static inline int  od_rd(uint8_t p, uint8_t b) { return (FGPIO_PSR(p) & (1u << b)) ? 1 : 0; }
 
-static int i2c_ping_read(const i2c_pair_t *bus, uint8_t addr7, uint32_t half_bit) {
-    /* Verify bus idle (both high) before START */
+/* Release SCL high and allow bounded clock stretching (~200 us) for MCU slaves (e.g. RT1011). */
+static inline void od_scl_hi_wait(const i2c_pair_t *bus, uint32_t half_bit) {
+    od_hi(bus->scl_port, bus->scl_bit);
+    for (uint32_t t = 0; t < 20u && !od_rd(bus->scl_port, bus->scl_bit); t++) {
+        delay_cycles(half_bit);
+    }
+    delay_cycles(half_bit);
+}
+
+/* Strictly read-only raw I2C read: START -> (addr7<<1 | 1) -> read `len` bytes -> NACK -> STOP.
+ * Sends ZERO write bytes so it cannot modify registers on digipots, codecs, or GPIO expanders. */
+static int i2c_read_raw(const i2c_pair_t *bus, uint8_t addr7, uint32_t half_bit,
+                        volatile uint8_t *out, uint32_t len) {
     od_hi(bus->sda_port, bus->sda_bit);
     od_hi(bus->scl_port, bus->scl_bit);
     delay_cycles(half_bit);
@@ -296,55 +307,60 @@ static int i2c_ping_read(const i2c_pair_t *bus, uint8_t addr7, uint32_t half_bit
     od_lo(bus->scl_port, bus->scl_bit);
     delay_cycles(half_bit);
 
-    /* Address byte with READ bit = 1 (strictly read-only ping, never writes a register) */
-    uint8_t byte = (uint8_t)((addr7 << 1) | 1u);
+    uint8_t addr_r = (uint8_t)((addr7 << 1) | 1u);
     for (int i = 7; i >= 0; i--) {
-        if (byte & (1u << i)) od_hi(bus->sda_port, bus->sda_bit);
-        else                  od_lo(bus->sda_port, bus->sda_bit);
+        if (addr_r & (1u << i)) od_hi(bus->sda_port, bus->sda_bit);
+        else                    od_lo(bus->sda_port, bus->sda_bit);
         delay_cycles(half_bit);
-        od_hi(bus->scl_port, bus->scl_bit);
-        delay_cycles(half_bit);
+        od_scl_hi_wait(bus, half_bit);
         od_lo(bus->scl_port, bus->scl_bit);
         delay_cycles(half_bit);
     }
 
-    /* ACK bit */
+    /* Slave ACK */
     od_hi(bus->sda_port, bus->sda_bit);
     delay_cycles(half_bit);
-    od_hi(bus->scl_port, bus->scl_bit);
-    delay_cycles(half_bit);
+    od_scl_hi_wait(bus, half_bit);
     int ack = !od_rd(bus->sda_port, bus->sda_bit);
     od_lo(bus->scl_port, bus->scl_bit);
     delay_cycles(half_bit);
 
-    /* If a slave ACKed a read, clock out 1 dummy byte + NACK so the slave cleanly releases SDA */
     if (ack) {
-        od_hi(bus->sda_port, bus->sda_bit);
-        for (int i = 0; i < 8; i++) {
+        for (uint32_t k = 0; k < len; k++) {
+            uint8_t v = 0u;
+            od_hi(bus->sda_port, bus->sda_bit);
+            for (int bit = 7; bit >= 0; bit--) {
+                delay_cycles(half_bit);
+                od_scl_hi_wait(bus, half_bit);
+                if (od_rd(bus->sda_port, bus->sda_bit)) v |= (uint8_t)(1u << bit);
+                od_lo(bus->scl_port, bus->scl_bit);
+            }
+            if (out) out[k] = v;
+            /* Master ACK for all bytes except the final byte (Master NACK releases SDA cleanly). */
+            if (k + 1u < len) od_lo(bus->sda_port, bus->sda_bit);
+            else              od_hi(bus->sda_port, bus->sda_bit);
             delay_cycles(half_bit);
-            od_hi(bus->scl_port, bus->scl_bit);
-            delay_cycles(half_bit);
+            od_scl_hi_wait(bus, half_bit);
             od_lo(bus->scl_port, bus->scl_bit);
+            delay_cycles(half_bit);
         }
-        /* NACK (SDA stays high) */
-        delay_cycles(half_bit);
-        od_hi(bus->scl_port, bus->scl_bit);
-        delay_cycles(half_bit);
-        od_lo(bus->scl_port, bus->scl_bit);
-        delay_cycles(half_bit);
     }
 
     /* STOP */
     od_lo(bus->sda_port, bus->sda_bit);
     delay_cycles(half_bit);
-    od_hi(bus->scl_port, bus->scl_bit);
-    delay_cycles(half_bit);
+    od_scl_hi_wait(bus, half_bit);
     od_hi(bus->sda_port, bus->sda_bit);
     delay_cycles(half_bit);
     return ack;
 }
 
-static void scan_i2c_buses(uint32_t cpu_hz, volatile probe_res_t *r) {
+static int i2c_ping_read(const i2c_pair_t *bus, uint8_t addr7, uint32_t half_bit) {
+    uint8_t dummy = 0u;
+    return i2c_read_raw(bus, addr7, half_bit, &dummy, 1u);
+}
+
+static void scan_i2c_buses(uint32_t cpu_hz, volatile probe_res_t *r, int do_peek_pre) {
     CCM_CCGR0 |= 3u << 30;
     CCM_CCGR1 |= 3u << 26;
     CCM_CCGR2 |= 3u << 26;
@@ -387,11 +403,79 @@ static void scan_i2c_buses(uint32_t cpu_hz, volatile probe_res_t *r) {
             for (uint8_t addr = 0x08u; addr <= 0x77u; addr++) {
                 if (i2c_ping_read(bus, addr, half_bit)) {
                     r->i2c_ack[i][addr >> 5] |= (1u << (addr & 31u));
+                    /* Snapshot non-EEPROM devices (skip 0x50..0x57 EEPROMs). */
+                    if (do_peek_pre && (addr < 0x50u || addr > 0x57u) &&
+                        r->i2c_peek_count < PROBE_I2C_MAX_PEEKS) {
+                        volatile probe_i2c_peek_t *pk = &r->i2c_peeks[r->i2c_peek_count++];
+                        pk->bus = (uint8_t)i;
+                        pk->addr = addr;
+                        pk->flags = 0u;
+                        pk->_pad = 0u;
+                        if (i2c_read_raw(bus, addr, half_bit, pk->pre, PROBE_I2C_PEEK_LEN)) {
+                            pk->flags |= 1u;
+                        }
+                    }
                 }
             }
         }
 
         /* Restore pads identically to how we found them */
+        FGPIO_GDIR(bus->scl_port) &= ~(1u << bus->scl_bit);
+        FGPIO_GDIR(bus->sda_port) &= ~(1u << bus->sda_bit);
+        REG32(PAD_OF(scl_mux)) = saved_scl_pad;
+        REG32(PAD_OF(sda_mux)) = saved_sda_pad;
+        REG32(scl_mux) = saved_scl_mux;
+        REG32(sda_mux) = saved_sda_mux;
+        *gpr[bus->scl_port] = saved_scl_gpr;
+        *gpr[bus->sda_port] = saved_sda_gpr;
+    }
+}
+
+/* Re-reads every device recorded in `r->i2c_peeks` AFTER the listen window and flags any change. */
+static void peek_i2c_post(uint32_t cpu_hz, volatile probe_res_t *r) {
+    uint32_t count = r->i2c_peek_count;
+    if (count == 0u || count > PROBE_I2C_MAX_PEEKS) return;
+    volatile uint32_t *gpr[4] = { &GPR26, &GPR27, &GPR28, &GPR29 };
+    uint32_t half_bit = cpu_hz / 100000u;
+    uint32_t settle = cpu_hz / 2000u;
+
+    for (uint32_t idx = 0; idx < count; idx++) {
+        volatile probe_i2c_peek_t *pk = &r->i2c_peeks[idx];
+        if (pk->bus >= PROBE_I2C_BUSES) continue;
+        const i2c_pair_t *bus = &I2C_CANDIDATES[pk->bus];
+        uint32_t scl_mux = pad_mux(bus->scl_port, bus->scl_bit);
+        uint32_t sda_mux = pad_mux(bus->sda_port, bus->sda_bit);
+        if (!scl_mux || !sda_mux) continue;
+
+        uint32_t saved_scl_mux = REG32(scl_mux);
+        uint32_t saved_sda_mux = REG32(sda_mux);
+        uint32_t saved_scl_pad = REG32(PAD_OF(scl_mux));
+        uint32_t saved_sda_pad = REG32(PAD_OF(sda_mux));
+        uint32_t saved_scl_gpr = *gpr[bus->scl_port];
+        uint32_t saved_sda_gpr = *gpr[bus->sda_port];
+
+        FGPIO_GDIR(bus->scl_port) &= ~(1u << bus->scl_bit);
+        FGPIO_GDIR(bus->sda_port) &= ~(1u << bus->sda_bit);
+        *gpr[bus->scl_port] |= (1u << bus->scl_bit);
+        *gpr[bus->sda_port] |= (1u << bus->sda_bit);
+        REG32(scl_mux) = MUX_GPIO_SION;
+        REG32(sda_mux) = MUX_GPIO_SION;
+        REG32(PAD_OF(scl_mux)) = PAD_I2C_OD;
+        REG32(PAD_OF(sda_mux)) = PAD_I2C_OD;
+        delay_cycles(settle);
+
+        if (i2c_read_raw(bus, pk->addr, half_bit, pk->post, PROBE_I2C_PEEK_LEN)) {
+            pk->flags |= 2u;
+            if (pk->flags & 1u) {
+                for (uint32_t k = 0; k < PROBE_I2C_PEEK_LEN; k++) {
+                    if (pk->pre[k] != pk->post[k]) {
+                        pk->flags |= 4u;
+                        break;
+                    }
+                }
+            }
+        }
+
         FGPIO_GDIR(bus->scl_port) &= ~(1u << bus->scl_bit);
         FGPIO_GDIR(bus->sda_port) &= ~(1u << bus->sda_bit);
         REG32(PAD_OF(scl_mux)) = saved_scl_pad;
@@ -437,9 +521,13 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     }
     for (uint32_t c = 0; c < PROBE_ADC_CH; c++) r->adc_min[c] = 0xFFFFu;
 
-    /* Let a driven rail settle, then start. */
+    /* Let a driven rail settle, then optionally scan & pre-peek I2C before starting the window. */
     uint32_t settle = DWT_CYCCNT;
     while ((uint32_t)(DWT_CYCCNT - settle) < (r->cpu_hz / 50u)) {} /* 20 ms */
+
+    if (flags & (PROBE_FLAG_I2C_SCAN | PROBE_FLAG_I2C_PEEK)) {
+        scan_i2c_buses(r->cpu_hz, r, (flags & PROBE_FLAG_I2C_PEEK) != 0u);
+    }
 
     if (window_ms > 6000u) window_ms = 6000u;
     uint32_t win = (r->cpu_hz / 1000u) * window_ms; /* < 2^32 up to 700 MHz x 6 s */
@@ -521,8 +609,8 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     r->log_dropped = dropped;
     r->polls = polls;
     r->adc_rounds = adc_rounds;
-    if (flags & PROBE_FLAG_I2C_SCAN) {
-        scan_i2c_buses(r->cpu_hz, r);
+    if (flags & PROBE_FLAG_I2C_PEEK) {
+        peek_i2c_post(r->cpu_hz, r);
     }
 }
 

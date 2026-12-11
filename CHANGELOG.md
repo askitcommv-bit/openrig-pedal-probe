@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.7 (2026-12-11)
+
+- **Strictly read-only 16-byte raw I2C snapshots & change detection (ABI v3, fw `0.2.1`):** For every non-EEPROM I2C address that ACKs on an externally pulled-up `LPI2C1..4` bus (such as `0x2C` on `LPI2C3` on full-size TONEX Pedal, or `0x10` `AK4619VN` on TONEX One+), Pedal Probe now sends a pure open-drain read (`START -> (addr<<1 | 1) -> 16 bytes -> NACK -> STOP`, zero write bytes, bounded clock-stretch wait for MCU slaves) both before and after every Quiet/Controls window. Any byte change during a Controls step is flagged automatically as detected control activity.
+- **Opt-in verified power-rail toggle on Step 1:** Added an explicit, logged checkbox on Step 1 for verified rail enables only:
+  - **TONEX One+ (`#36` / `probe#1`):** `Power 3.3 V UI / knob / MIDI rail (GPIO_AD_B0_05)` (verified safe by `v0.1.6` confirming `AK4619VN` I2S Slave + ToneX One pull-down map), waking up the 4 knobs, `ALT` button, and 3.5 mm TRS MIDI optocoupler.
+  - **TONEX Pedal (`#32`):** `Power EXT. CONTROL jack (GPIO_B1_09)` (OFF by default; `GPIO_AD_B0_05` remains strictly forbidden on TONEX Pedal).
+- **Updated `#32` & `#36` profiles:** Recorded confirmed TONEX Pedal `MIDI DIN In = GPIO_SD_B0_05 (LPUART8_RX)`, `LPI2C3 0x2C`, and `32 MB` SDRAM; recorded confirmed TONEX One+ `AK4619VN @ 0x10` + `24Cxx @ 0x53` on `LPI2C2_ALT` and `32 MB` SDRAM.
+- **Clean `.apk` Android release filename:** Ships as `OpenRig-Pedal-Probe-v0.1.7.apk` (dropping the `-android.<N>` suffix).
+
 ## v0.1.6 (2026-12-11)
 
 - **Input-only external pull-up / pull-down classifier (ABI v2, fw `0.2.0`):** Quiet listen now briefly switches watched pads between the RT106x's weak 100k internal pull-down and 47k internal pull-up (strictly input mode, restoring every pad afterward) to separate real external pull-ups, external pull-downs, and floating pads. Helps spot active-LOW reset lines (such as a companion MCU reset) and unpowered rail enables.

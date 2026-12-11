@@ -227,7 +227,7 @@ impl Backend for UsbBackend {
 #[cfg(test)]
 mod live_tests {
     use super::*;
-    use crate::analysis::{I2cBusFinding, PullMap};
+    use crate::analysis::{I2cBusFinding, I2cPeekFinding, PullMap};
     use crate::flash::FlashLayout;
     use crate::pads;
 
@@ -252,7 +252,7 @@ mod live_tests {
             adc_mask: pads::ADC_ALL,
             drive_hi: [0; 4],
             seq: 1,
-            flags: abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN,
+            flags: abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK,
         };
         let out = usb
             .run(&ctrl_listen, &mut |msg, _| println!("  [listen] {msg}"))
@@ -282,6 +282,11 @@ mod live_tests {
         println!("I2C scanned buses: {}", buses.len());
         for b in &buses {
             println!("  I2C: {}", b.describe());
+        }
+        let peeks = I2cPeekFinding::from_res(&out.res);
+        println!("I2C peeks: {}", peeks.len());
+        for pk in &peeks {
+            println!("  PEEK: {}", pk.describe());
         }
 
         let ctrl_flash = abi::Ctrl {

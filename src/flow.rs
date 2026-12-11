@@ -2,7 +2,7 @@
 //! about it. No drawing and no USB here, so all of it is testable.
 
 use crate::abi::{self, Ctrl};
-use crate::analysis::{self, Activity, Baseline, I2cBusFinding, PullMap};
+use crate::analysis::{self, Activity, Baseline, I2cBusFinding, I2cPeekFinding, PullMap};
 use crate::flash::FlashLayout;
 use crate::profile::Profile;
 use crate::sdp::{ChipInfo, UsbHint};
@@ -100,6 +100,9 @@ pub struct Session {
     pub baseline: Option<Baseline>,
     pub pull_map: Option<PullMap>,
     pub i2c_buses: Vec<I2cBusFinding>,
+    pub i2c_peeks: Vec<I2cPeekFinding>,
+    /// Whether the profile's optional verified rail enable (`optional_drive_hi`) is active.
+    pub optional_drive: bool,
     /// What moved on its own during the quiet listen.
     pub quiet: Option<Activity>,
     pub screen: Option<ScreenAnswer>,
@@ -129,6 +132,8 @@ impl Session {
             baseline: None,
             pull_map: None,
             i2c_buses: Vec::new(),
+            i2c_peeks: Vec::new(),
+            optional_drive: profile.optional_drive_default,
             quiet: None,
             screen: None,
             sanity: None,
@@ -196,10 +201,20 @@ impl Session {
         self.seq
     }
 
+    pub fn active_drive_hi(&self) -> [u32; 4] {
+        let mut d = self.profile.drive_hi;
+        if self.optional_drive {
+            for (dst, src) in d.iter_mut().zip(self.profile.optional_drive_hi) {
+                *dst |= src;
+            }
+        }
+        d
+    }
+
     pub fn listen_ctrl(&mut self, window_ms: u32) -> Ctrl {
         let flags = match self.step {
-            Step::Quiet => abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN,
-            Step::Sanity | Step::Controls => abi::FLAG_FLOAT_PULLUP,
+            Step::Quiet => abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK,
+            Step::Sanity | Step::Controls => abi::FLAG_FLOAT_PULLUP | abi::FLAG_I2C_PEEK,
             _ => 0,
         };
         Ctrl {
@@ -207,7 +222,7 @@ impl Session {
             window_ms,
             watch: self.profile.watch,
             adc_mask: self.profile.adc_mask,
-            drive_hi: self.profile.drive_hi,
+            drive_hi: self.active_drive_hi(),
             seq: self.next_seq(),
             flags,
         }
@@ -242,6 +257,7 @@ impl Session {
         self.quiet = Some(quiet);
         self.pull_map = Some(PullMap::from_res(&out.res, self.profile.watch));
         self.i2c_buses = I2cBusFinding::from_res(&out.res);
+        self.i2c_peeks = I2cPeekFinding::from_res(&out.res);
         self.baseline = Some(base);
     }
 
@@ -521,21 +537,22 @@ mod tests {
         s.on_control(&run(r));
         s.confirm("EXT. CONTROL (expression / switch)");
         let checks = s.reported_checks();
-        assert_eq!(checks[1], ("EXT. CONTROL", Check::Found));
+        assert_eq!(checks[2], ("EXT. CONTROL", Check::Found));
 
-        // MIDI DIN In: short 31,250 baud burst keeps its edge timeline
+        // MIDI DIN In: short 31,250 baud burst on GPIO_SD_B0_05 (pin 81) keeps its edge timeline
         let mut midi = quiet_res();
-        midi.edges[23] = 16;
-        midi.min_gap[23] = 600_000_000 / 31_250;
+        midi.edges[64 + 17] = 16;
+        midi.min_gap[64 + 17] = 600_000_000 / 31_250;
         let log = vec![
-            crate::abi::Rec { cycles: 1000, port: 0, value: 0 },
-            crate::abi::Rec { cycles: 20_200, port: 0, value: 1 << 23 },
+            crate::abi::Rec { cycles: 1000, port: 2, value: 0 },
+            crate::abi::Rec { cycles: 20_200, port: 2, value: 1 << 17 },
         ];
         s.on_control(&RunOut { res: midi, log });
         s.confirm("MIDI DIN In (send MIDI)");
         let midi_finding = s.findings.last().unwrap();
         assert_eq!(midi_finding.timelines.len(), 1);
-        assert_eq!(midi_finding.timelines[0].0, 23);
+        assert_eq!(midi_finding.timelines[0].0, 64 + 17);
         assert!(!midi_finding.timelines[0].1.is_empty());
+        assert_eq!(s.reported_checks()[1], ("MIDI DIN In", Check::Found));
     }
 }

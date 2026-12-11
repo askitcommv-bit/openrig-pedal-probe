@@ -11,8 +11,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define PROBE_ABI          2u
-#define PROBE_FW_VERSION   0x00000200u /* 0.2.0 */
+#define PROBE_ABI          3u
+#define PROBE_FW_VERSION   0x00000201u /* 0.2.1 */
 
 /* Where things live. The image runs from DTCM like the ToneX One probes did; the control block,
  * results and log sit in OCRAM2 above 0x2022_0000, which the boot ROM leaves alone in SDP mode. */
@@ -32,6 +32,7 @@
 #define PROBE_FLAG_PULL_SCAN    (1u << 0) /* classify pads via weak 100k PD vs 47k PU (input only) */
 #define PROBE_FLAG_FLOAT_PULLUP (1u << 1) /* apply weak 47k PU to floating non-ADC pads while listening */
 #define PROBE_FLAG_I2C_SCAN     (1u << 2) /* read-only open-drain I2C ACK scan on pulled-high LPI2C pairs */
+#define PROBE_FLAG_I2C_PEEK     (1u << 3) /* read-only 16-byte raw I2C pre/post snapshots on non-EEPROM ACKs */
 
 /* status bits */
 #define PROBE_ST_BAD_CTRL     (1u << 0)
@@ -43,7 +44,19 @@
 #define PROBE_PINS         128u /* GPIO1..4 x 32 bits */
 #define PROBE_ADC_CH       32u  /* ADC1 ch0-15, ADC2 ch0-15 */
 #define PROBE_MAX_IVT      16u
-#define PROBE_I2C_BUSES    8u   /* standard RT106x LPI2C1..4 primary & alt pin pairs */
+#define PROBE_I2C_BUSES     8u  /* standard RT106x LPI2C1..4 primary & alt pin pairs */
+#define PROBE_I2C_MAX_PEEKS 6u  /* max non-EEPROM I2C devices snapshotted per run */
+#define PROBE_I2C_PEEK_LEN  16u /* raw bytes per strictly read-only I2C snapshot */
+
+typedef struct {
+    uint8_t bus;      /* index 0..7 in I2C_CANDIDATES */
+    uint8_t addr;     /* 7-bit I2C address */
+    uint8_t flags;    /* bit 0: pre_ok, bit 1: post_ok, bit 2: changed (pre != post) */
+    uint8_t _pad;
+    uint8_t pre[PROBE_I2C_PEEK_LEN];  /* 16 raw bytes read BEFORE the listen window (zero writes) */
+    uint8_t post[PROBE_I2C_PEEK_LEN]; /* 16 raw bytes read AFTER the listen window (zero writes) */
+} probe_i2c_peek_t;
+_Static_assert(sizeof(probe_i2c_peek_t) == 36u, "probe_i2c_peek_t layout");
 
 typedef struct {
     uint32_t magic;
@@ -111,12 +124,16 @@ typedef struct {
     uint32_t i2c_ack[PROBE_I2C_BUSES][4]; /* 128-bit ACK map per bus (7-bit addresses 0x08..0x77) */
     uint32_t fl_dcd_len;    /* length in bytes of first IVT's DCD block, 0 if none */
     uint32_t fl_sdram_br0;  /* SEMC_BR0 value written by DCD (0x402F0010), 0 if not found */
+    /* ABI v3 extensions: strictly read-only 16-byte raw I2C snapshots (pre & post listen window) */
+    uint32_t i2c_peek_count;
+    probe_i2c_peek_t i2c_peeks[PROBE_I2C_MAX_PEEKS];
 } probe_res_t;
 _Static_assert(offsetof(probe_res_t, edges) == 80u, "probe_res_t.edges");
 _Static_assert(offsetof(probe_res_t, adc_min) == 80u + 3u * 4u * PROBE_PINS, "probe_res_t.adc_min");
 _Static_assert(offsetof(probe_res_t, fl_jedec) == 1616u + 4u * PROBE_ADC_CH * 3u, "probe_res_t.fl_jedec");
 _Static_assert(offsetof(probe_res_t, pull_hi) == 2608u, "probe_res_t.pull_hi");
-_Static_assert(sizeof(probe_res_t) == 2780u, "probe_res_t size");
+_Static_assert(offsetof(probe_res_t, i2c_peek_count) == 2780u, "probe_res_t.i2c_peek_count");
+_Static_assert(sizeof(probe_res_t) == 3000u, "probe_res_t size");
 
 typedef struct {
     uint32_t meta;  /* (cycles since start >> 4) << 2 | port (0..3 = GPIO1..4) */

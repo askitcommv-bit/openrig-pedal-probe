@@ -115,6 +115,19 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
             for h in app.session.profile.reported_hardware {
                 ui.label(RichText::new(format!("• {h}")).size(12.0).color(theme::MUTED));
             }
+            if !app.session.profile.optional_drive_label.is_empty() {
+                ui.add_space(6.0);
+                ui.add_enabled(
+                    !app.ran,
+                    egui::Checkbox::new(
+                        &mut app.session.optional_drive,
+                        RichText::new(app.session.profile.optional_drive_label).size(12.5),
+                    ),
+                );
+                if !app.session.profile.optional_drive_note.is_empty() {
+                    muted(ui, app.session.profile.optional_drive_note);
+                }
+            }
         });
     }
     ui.add_space(8.0);
@@ -250,6 +263,12 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                     for b in acked {
                         ui.label(RichText::new(format!("    {}", b.describe())).size(12.5).color(theme::MUTED).monospace());
                     }
+                }
+            }
+            if !app.session.i2c_peeks.is_empty() {
+                line(ui, "✓", theme::OK, "Read-only I2C raw snapshots:");
+                for pk in &app.session.i2c_peeks {
+                    ui.label(RichText::new(format!("    {}", pk.describe())).size(11.5).color(theme::MUTED).monospace());
                 }
             }
             if q.pins.is_empty() {
