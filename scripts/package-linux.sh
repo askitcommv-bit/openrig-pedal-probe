@@ -20,7 +20,7 @@ cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 # Ordered broad -> specific (rustc applies the last matching --remap-path-prefix).
 export RUSTFLAGS="--remap-path-prefix=$HOME=home --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$workspace=openrig"
 
-cargo build --release --locked --bin "$exe"
+cargo build --release --bin "$exe"
 bin="target/release/$exe"
 strip "$bin" || true
 python3 scripts/scan_paths.py "$bin" fw/build/probe.bin

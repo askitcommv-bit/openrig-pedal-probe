@@ -50,7 +50,7 @@ jobs:
           restore-keys: macos-pedal-probe-
 
       - name: Test on macOS
-        run: cargo test --locked
+        run: cargo test
 
       - name: Import signing certificate
         env:

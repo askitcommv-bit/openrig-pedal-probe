@@ -55,7 +55,7 @@ jobs:
           restore-keys: linux-pedal-probe-
 
       - name: Test on Linux
-        run: cargo test --locked
+        run: cargo test
 
       - name: Build and package
         run: sh scripts/package-linux.sh

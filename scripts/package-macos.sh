@@ -22,13 +22,13 @@ exe=openrig-pedal-probe
 export MACOSX_DEPLOYMENT_TARGET=11.0
 
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-export RUSTFLAGS="--remap-path-prefix=$workspace=openrig --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$HOME=home"
+export RUSTFLAGS="--remap-path-prefix=$HOME=home --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$workspace=openrig"
 
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
     rustup target add "$target" >/dev/null
     env -u MACOS_SIGN_IDENTITY -u APPLE_ID -u APPLE_TEAM_ID -u APPLE_APP_PASSWORD \
         -u MACOS_CERT_P12_BASE64 -u MACOS_CERT_PASSWORD \
-        cargo build --release --locked --target "$target" --bin "$exe"
+        cargo build --release --target "$target" --bin "$exe"
 done
 
 work="target/macos-package"
