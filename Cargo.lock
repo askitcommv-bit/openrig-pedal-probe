@@ -2096,12 +2096,14 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openrig-audio"
-version = "1.6.0"
+version = "1.8.0"
 dependencies = [
  "alsa",
  "anyhow",
  "dbus",
+ "jni 0.21.1",
  "libc",
+ "ndk-context",
  "serde",
  "serde_json",
  "windows 0.58.0",
@@ -2109,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "openrig-core"
-version = "1.30.0"
+version = "1.32.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -2120,6 +2122,7 @@ dependencies = [
  "ndk-context",
  "openrig-audio",
  "openrig-midi",
+ "png",
  "serde",
  "serde_json",
  "windows-sys 0.59.0",
@@ -2146,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "openrig-pedal-probe"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "eframe",

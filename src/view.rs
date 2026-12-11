@@ -220,6 +220,38 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
             let (hi, lo) = base.rest_counts();
             let rest_adcs = base.rest_adcs().len();
             line(ui, "✓", theme::OK, &format!("Recorded {hi} pins resting high, {lo} resting low, and {rest_adcs} resting ADC inputs."));
+            if let Some(pm) = &app.session.pull_map {
+                line(
+                    ui,
+                    "✓",
+                    theme::OK,
+                    &format!(
+                        "Pad bias scan: {} external pull-ups, {} external pull-downs, {} floating.",
+                        pm.ext_pull_up.len(),
+                        pm.ext_pull_down.len(),
+                        pm.floating_count
+                    ),
+                );
+            }
+            if !app.session.i2c_buses.is_empty() {
+                let acked: Vec<_> = app.session.i2c_buses.iter().filter(|b| !b.addrs.is_empty()).collect();
+                if acked.is_empty() {
+                    line(
+                        ui,
+                        "✓",
+                        theme::OK,
+                        &format!(
+                            "Open-drain I2C scan: checked {}, no devices ACKed in boot mode.",
+                            plural(app.session.i2c_buses.len(), "pulled-up bus")
+                        ),
+                    );
+                } else {
+                    line(ui, "✓", theme::OK, "Open-drain I2C scan found:");
+                    for b in acked {
+                        ui.label(RichText::new(format!("    {}", b.describe())).size(12.5).color(theme::MUTED).monospace());
+                    }
+                }
+            }
             if q.pins.is_empty() {
                 line(ui, "✓", theme::OK, "Nothing moved on its own.");
             } else {

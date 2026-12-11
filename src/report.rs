@@ -1,7 +1,7 @@
 //! The report the user attaches to the GitHub issue: findings only (pads, levels, timings, flash
 //! layout), never any of the pedal's memory contents.
 
-use crate::analysis::{Activity, RestAdc};
+use crate::analysis::{Activity, I2cBusFinding, PullMap, RestAdc};
 use crate::flash::FlashLayout;
 use crate::flow::{Check, Finding, Session};
 use crate::sdp::{ChipInfo, UsbHint};
@@ -27,6 +27,10 @@ pub struct Report {
     pub rest: Option<(u32, u32, [u32; 4])>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rest_adcs: Vec<RestAdc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_map: Option<PullMap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub i2c_buses: Vec<I2cBusFinding>,
     pub screen: Option<String>,
     pub first_press: Option<FirstPress>,
     pub controls: Vec<Finding>,
@@ -79,6 +83,8 @@ impl Report {
                 (hi, lo, b.levels)
             }),
             rest_adcs: s.baseline.as_ref().map(|b| b.rest_adcs()).unwrap_or_default(),
+            pull_map: s.pull_map.clone(),
+            i2c_buses: s.i2c_buses.clone(),
             screen: s.screen.as_ref().map(|a| a.label()),
             first_press: s.sanity.as_ref().map(|a| FirstPress {
                 what: s.profile.sanity.into(),
@@ -166,6 +172,35 @@ impl Report {
                 for a in &self.rest_adcs {
                     let _ = writeln!(m, "- {}", a.describe());
                 }
+            }
+        }
+        if let Some(pm) = &self.pull_map {
+            let _ = writeln!(
+                m,
+                "\n## Pin pull-ups and pull-downs (input-only check)\n\n{} external pull-up, {} external pull-down / driven low, {} floating. Masks (HI / LO): {:08X} {:08X} {:08X} {:08X} / {:08X} {:08X} {:08X} {:08X}",
+                pm.ext_pull_up.len(),
+                pm.ext_pull_down.len(),
+                pm.floating_count,
+                pm.pull_hi[0], pm.pull_hi[1], pm.pull_hi[2], pm.pull_hi[3],
+                pm.pull_lo[0], pm.pull_lo[1], pm.pull_lo[2], pm.pull_lo[3],
+            );
+            if !pm.ext_pull_up.is_empty() {
+                let _ = writeln!(m, "\nExternally pulled HIGH (stays high against 100k pull-down):");
+                for p in &pm.ext_pull_up {
+                    let _ = writeln!(m, "- {p}");
+                }
+            }
+            if !pm.ext_pull_down.is_empty() {
+                let _ = writeln!(m, "\nExternally pulled LOW / driven low (stays low against 47k pull-up):");
+                for p in &pm.ext_pull_down {
+                    let _ = writeln!(m, "- {p}");
+                }
+            }
+        }
+        if !self.i2c_buses.is_empty() {
+            let _ = writeln!(m, "\n## I2C bus scan (read-only, open-drain)\n");
+            for b in &self.i2c_buses {
+                let _ = writeln!(m, "- {}", b.describe());
             }
         }
         if let Some(s) = &self.screen {

@@ -2,7 +2,7 @@
 //! about it. No drawing and no USB here, so all of it is testable.
 
 use crate::abi::{self, Ctrl};
-use crate::analysis::{self, Activity, Baseline};
+use crate::analysis::{self, Activity, Baseline, I2cBusFinding, PullMap};
 use crate::flash::FlashLayout;
 use crate::profile::Profile;
 use crate::sdp::{ChipInfo, UsbHint};
@@ -98,6 +98,8 @@ pub struct Session {
     pub probe_fw: Option<u32>,
     pub sample_rate: Option<f64>,
     pub baseline: Option<Baseline>,
+    pub pull_map: Option<PullMap>,
+    pub i2c_buses: Vec<I2cBusFinding>,
     /// What moved on its own during the quiet listen.
     pub quiet: Option<Activity>,
     pub screen: Option<ScreenAnswer>,
@@ -125,6 +127,8 @@ impl Session {
             probe_fw: None,
             sample_rate: None,
             baseline: None,
+            pull_map: None,
+            i2c_buses: Vec::new(),
             quiet: None,
             screen: None,
             sanity: None,
@@ -193,6 +197,11 @@ impl Session {
     }
 
     pub fn listen_ctrl(&mut self, window_ms: u32) -> Ctrl {
+        let flags = match self.step {
+            Step::Quiet => abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN,
+            Step::Sanity | Step::Controls => abi::FLAG_FLOAT_PULLUP,
+            _ => 0,
+        };
         Ctrl {
             mode: abi::MODE_LISTEN,
             window_ms,
@@ -200,6 +209,7 @@ impl Session {
             adc_mask: self.profile.adc_mask,
             drive_hi: self.profile.drive_hi,
             seq: self.next_seq(),
+            flags,
         }
     }
 
@@ -230,6 +240,8 @@ impl Session {
         let mut quiet = Activity::diff(&out.res, &empty);
         quiet.adcs.clear(); // knob levels at rest aren't activity
         self.quiet = Some(quiet);
+        self.pull_map = Some(PullMap::from_res(&out.res, self.profile.watch));
+        self.i2c_buses = I2cBusFinding::from_res(&out.res);
         self.baseline = Some(base);
     }
 

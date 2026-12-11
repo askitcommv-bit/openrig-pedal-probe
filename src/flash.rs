@@ -20,6 +20,12 @@ pub struct FlashLayout {
     pub total_blocks: u32,
     pub used: [u32; 16],
     pub complete: bool,
+    #[serde(default)]
+    pub dcd_len: u32,
+    #[serde(default)]
+    pub sdram_br0: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdram_size_bytes: Option<u64>,
     pub problems: Vec<String>,
 }
 
@@ -91,6 +97,9 @@ impl FlashLayout {
             total_blocks,
             used: res.used,
             complete: res.status & (ST_FLASH_INIT | ST_FLASH_READ) == 0 && size > 0 && res.fl_read >= size,
+            dcd_len: res.fl_dcd_len,
+            sdram_br0: res.fl_sdram_br0,
+            sdram_size_bytes: decode_semc_br0_size(res.fl_sdram_br0),
             problems,
         }
     }
@@ -137,18 +146,46 @@ impl FlashLayout {
         });
         for (n, i) in boot.iter().enumerate() {
             out.push(format!(
-                "  Image {}: table at 0x{:06X}, {} from 0x{:08X}, entry point 0x{:08X}{}",
+                "  Image {}: table at 0x{:06X}, {} from 0x{:08X}, entry point 0x{:08X}{}{}",
                 n + 1,
                 i.off,
                 human_size(i.size as u64),
                 i.start,
                 i.entry,
+                if i.dcd != 0 { format!(", DCD at 0x{:08X}", i.dcd) } else { String::new() },
                 if i.csf != 0 { ", signed" } else { "" }
             ));
+        }
+        if self.dcd_len > 0 {
+            match self.sdram_size_bytes {
+                Some(sz) => out.push(format!(
+                    "SDRAM (from DCD SEMC_BR0 0x{:08X}): {} at 0x{:08X} (DCD {} bytes)",
+                    self.sdram_br0,
+                    human_size(sz),
+                    self.sdram_br0 & !0xFFFu32,
+                    self.dcd_len
+                )),
+                None => out.push(format!(
+                    "DCD header: {} bytes (no SEMC_BR0 SDRAM entry found)",
+                    self.dcd_len
+                )),
+            }
         }
         out.extend(self.problems.iter().cloned());
         out
     }
+}
+
+/// Decodes i.MX RT106x SEMC_BR0 (0x402F_0010): bit 0 = VLD, bits 5:1 = MS (size = 4 KB << MS).
+pub fn decode_semc_br0_size(br0: u32) -> Option<u64> {
+    if br0 & 1 == 0 {
+        return None;
+    }
+    let ms = (br0 >> 1) & 0x1F;
+    if ms > 24 {
+        return None;
+    }
+    Some(4096u64 << ms)
 }
 
 #[cfg(test)]
@@ -198,5 +235,31 @@ mod tests {
         let f = FlashLayout::from_res(&r);
         assert!(!f.complete);
         assert_eq!(f.problems, vec!["A read failed after 3 MB: the scan stopped there.".to_string()]);
+    }
+
+    #[test]
+    fn semc_br0_decodes_sdram_size_and_dcd_summary() {
+        assert_eq!(decode_semc_br0_size(0x8000_0019), Some(16 << 20)); // MS=12 -> 4 KB << 12 = 16 MB
+        assert_eq!(decode_semc_br0_size(0x8000_001B), Some(32 << 20)); // MS=13 -> 4 KB << 13 = 32 MB
+        assert_eq!(decode_semc_br0_size(0x8000_001D), Some(64 << 20)); // MS=14 -> 4 KB << 14 = 64 MB
+        assert_eq!(decode_semc_br0_size(0x8000_001A), None); // VLD=0
+        assert_eq!(decode_semc_br0_size(0), None);
+
+        let mut r = quiet_res();
+        r.mode = 2;
+        r.fl_jedec = 0x0018_70EF;
+        r.fl_size = 16 << 20;
+        r.fl_read = 16 << 20;
+        r.fl_mode = 1;
+        r.fl_tag0 = FCFB;
+        r.fl_dcd_len = 0x16C;
+        r.fl_sdram_br0 = 0x8000_001B;
+        let f = FlashLayout::from_res(&r);
+        assert_eq!(f.sdram_size_bytes, Some(32 << 20));
+        let s = f.summary();
+        assert!(
+            s.iter().any(|l| l.contains("32 MB at 0x80000000") && l.contains("DCD 364 bytes")),
+            "{s:?}"
+        );
     }
 }

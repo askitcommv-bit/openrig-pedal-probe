@@ -223,3 +223,101 @@ impl Backend for UsbBackend {
         }
     }
 }
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use crate::analysis::{I2cBusFinding, PullMap};
+    use crate::flash::FlashLayout;
+    use crate::pads;
+
+    #[test]
+    #[ignore = "requires a live i.MX RT106x pedal in SDP loader mode (1FC9:0135)"]
+    fn live_v020_pull_i2c_and_flash_probe() {
+        let mut usb = UsbBackend;
+        assert!(usb.present(), "No pedal detected in SDP mode (1FC9:0135)");
+
+        let boot = usb.hab().expect("HAB check failed");
+        println!("HAB: 0x{:08X}", boot.hab);
+        if let Some(c) = &boot.chip {
+            for l in c.summary_lines() {
+                println!("  CHIP: {l}");
+            }
+        }
+
+        let ctrl_listen = abi::Ctrl {
+            mode: abi::MODE_LISTEN,
+            window_ms: 1500,
+            watch: pads::WATCH_ALL,
+            adc_mask: pads::ADC_ALL,
+            drive_hi: [0; 4],
+            seq: 1,
+            flags: abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN,
+        };
+        let out = usb
+            .run(&ctrl_listen, &mut |msg, _| println!("  [listen] {msg}"))
+            .expect("MODE_LISTEN failed");
+        println!(
+            "Listen OK: fw=0x{:08X}, cpu={} MHz, polls={}",
+            out.res.fw_version,
+            out.res.cpu_hz / 1_000_000,
+            out.res.polls
+        );
+
+        let pm = PullMap::from_res(&out.res, pads::WATCH_ALL);
+        println!(
+            "PullMap: {} ext_pull_up, {} ext_pull_down, {} floating",
+            pm.ext_pull_up.len(),
+            pm.ext_pull_down.len(),
+            pm.floating_count
+        );
+        for p in &pm.ext_pull_up {
+            println!("  PULL_UP:   {p}");
+        }
+        for p in &pm.ext_pull_down {
+            println!("  PULL_DOWN: {p}");
+        }
+
+        let buses = I2cBusFinding::from_res(&out.res);
+        println!("I2C scanned buses: {}", buses.len());
+        for b in &buses {
+            println!("  I2C: {}", b.describe());
+        }
+
+        let ctrl_flash = abi::Ctrl {
+            mode: abi::MODE_FLASH,
+            seq: 2,
+            ..abi::Ctrl::default()
+        };
+        let fout = usb
+            .run(&ctrl_flash, &mut |msg, _| println!("  [flash] {msg}"))
+            .expect("MODE_FLASH failed");
+        let fl = FlashLayout::from_res(&fout.res);
+        println!("Flash summary:");
+        for l in fl.summary() {
+            println!("  {l}");
+        }
+
+        let ctrl_pu = abi::Ctrl {
+            mode: abi::MODE_LISTEN,
+            window_ms: 800,
+            watch: pads::WATCH_ALL,
+            adc_mask: pads::ADC_ALL,
+            drive_hi: [0; 4],
+            seq: 3,
+            flags: abi::FLAG_FLOAT_PULLUP,
+        };
+        let pout = usb
+            .run(&ctrl_pu, &mut |msg, _| println!("  [float-pu] {msg}"))
+            .expect("MODE_LISTEN with FLAG_FLOAT_PULLUP failed");
+        println!(
+            "Float-PU OK: fw=0x{:08X}, polls={}, init=[0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X}]",
+            pout.res.fw_version,
+            pout.res.polls,
+            pout.res.init[0],
+            pout.res.init[1],
+            pout.res.init[2],
+            pout.res.init[3]
+        );
+    }
+}

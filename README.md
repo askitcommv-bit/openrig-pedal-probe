@@ -1,14 +1,14 @@
 # OpenRig Pedal Probe
 
-Helps bring [OpenRig](https://askit.fun) to new pedals built on NXP i.MX RT chips — starting with the full-size **TONEX Pedal** ([issue #32](https://github.com/askitcommv-bit/openrig-tonex-one/issues/32)), **TONEX One+** (3.5 mm TRS MIDI + Bluetooth), and **TONEX Plug** (pocket headphone amp with Bluetooth).
+Helps bring [OpenRig](https://askit.fun) to new pedals built on NXP i.MX RT chips - starting with the full-size **TONEX Pedal** ([issue #32](https://github.com/askitcommv-bit/openrig-tonex-one/issues/32)), **TONEX One+** ([issue #36](https://github.com/askitcommv-bit/openrig-tonex-one/issues/36), 3.5 mm TRS MIDI + Bluetooth), and **TONEX Plug** (pocket headphone amp with Bluetooth).
 
-The app runs a small listen-only program from the pedal's RAM, guides you through pressing each footswitch and turning each knob, and saves a report of where every control is wired and how the flash is laid out. You attach the report to the GitHub issue; that is what OpenRig needs to support the pedal.
+The app runs a small listen-only program from the pedal's RAM, classifies external pull-ups/pull-downs and open-drain I2C devices (codecs/EEPROMs), guides you through pressing each footswitch and turning each knob, and saves a report of where every control is wired and how the flash and SDRAM (via DCD `SEMC_BR0`) are laid out. You attach the report to the GitHub issue; that is what OpenRig needs to support the pedal.
 
 ## Safe by design
 
 - **RAM only.** The probe is loaded by the chip's own boot ROM into RAM. It never writes the pedal's flash or settings. Unplug the power at any time and the pedal starts normally again.
-- **Listens, never drives.** Pins are only read. (The ToneX One reference mode switches on the knobs' power pin, exactly as OpenRig's own firmware does on that pedal.)
-- **Layout facts only.** The flash scan keeps the chip ID, size, where boot images sit and which blocks are in use. The contents are never copied to the computer and never examined.
+- **Listens, never drives.** Pins are only read (using strictly open-drain read-only pings on externally pulled-up I2C pairs and weak 47k internal pull-ups on floating pads during button steps). Only the ToneX One reference mode switches on the knobs' power pin, exactly as OpenRig's own firmware does on that pedal.
+- **Layout facts only.** The flash scan keeps the chip ID, size, where boot images sit, which blocks are in use, and the DCD `SEMC_BR0` SDRAM size word. Firmware and DCD contents are never copied to the computer.
 - **No driver needed.** The boot ROM shows up as a standard USB HID device.
 
 ## Using it (Windows, macOS, Linux & Android)

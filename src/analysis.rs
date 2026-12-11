@@ -94,6 +94,132 @@ impl RestAdc {
     }
 }
 
+/// Pad pull-up / pull-down classification (pure input mode: 100k internal PD vs 47k internal PU).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PullMap {
+    /// Pads that stay HIGH even against 100k internal pull-down (real external pull-up resistor).
+    pub ext_pull_up: Vec<String>,
+    /// Pads that stay LOW even against 47k internal pull-up (external pull-down or driven LOW).
+    pub ext_pull_down: Vec<String>,
+    pub floating_count: u32,
+    pub pull_hi: [u32; 4],
+    pub pull_lo: [u32; 4],
+}
+
+impl PullMap {
+    pub fn from_res(res: &Res, watch: [u32; 4]) -> PullMap {
+        let mut ext_pull_up = Vec::new();
+        let mut ext_pull_down = Vec::new();
+        let mut floating_count = 0u32;
+        for p in 0..4usize {
+            let m = watch[p];
+            for b in 0..32usize {
+                if m & (1u32 << b) == 0 {
+                    continue;
+                }
+                let Some(pad) = pads::pad_name(p, b as u32) else {
+                    continue;
+                };
+                let label = format!("{pad} ({})", pads::gpio_name(p, b as u32));
+                let hi = res.pull_hi[p] & (1u32 << b) != 0;
+                let lo = res.pull_lo[p] & (1u32 << b) != 0;
+                if hi && !lo {
+                    ext_pull_up.push(label);
+                } else if lo && !hi {
+                    ext_pull_down.push(label);
+                } else {
+                    floating_count += 1;
+                }
+            }
+        }
+        PullMap {
+            ext_pull_up,
+            ext_pull_down,
+            floating_count,
+            pull_hi: res.pull_hi,
+            pull_lo: res.pull_lo,
+        }
+    }
+}
+
+/// Known audio codecs and common pedal I2C slaves (7-bit address hints).
+pub fn i2c_addr_hint(addr: u8) -> &'static str {
+    match addr {
+        0x10 => "AK4619VN audio codec (as on ToneX One) or compatible",
+        0x11..=0x13 => "AKM audio codec (alt addr)",
+        0x18 => "TI TLV320AIC audio codec",
+        0x1A | 0x1B => "Wolfson/Cirrus audio codec (WM8731 / CS42xx)",
+        0x3C | 0x3D => "SSD1306 / SH1106 OLED display",
+        0x4A => "TI PCM1863 ADC (as on full-size TONEX Pedal)",
+        0x4B => "TI PCM186x ADC (alt addr)",
+        0x4C => "TI PCM1789 DAC (as on full-size TONEX Pedal)",
+        0x4D => "TI PCM1789 DAC (alt addr)",
+        0x50..=0x57 => "24Cxx I2C EEPROM",
+        _ => "",
+    }
+}
+
+const I2C_BUS_META: [(&str, &str); crate::abi::I2C_BUSES] = [
+    ("LPI2C1", "GPIO_AD_B1_00 (SCL) / GPIO_AD_B1_01 (SDA)"),
+    ("LPI2C2", "GPIO_B0_04 (SCL) / GPIO_B0_05 (SDA)"),
+    ("LPI2C2_ALT", "GPIO_SD_B1_11 (SCL) / GPIO_SD_B1_10 (SDA)"),
+    ("LPI2C3", "GPIO_AD_B1_07 (SCL) / GPIO_AD_B1_06 (SDA)"),
+    ("LPI2C3_ALT", "GPIO_EMC_22 (SCL) / GPIO_EMC_21 (SDA)"),
+    ("LPI2C4", "GPIO_AD_B0_12 (SCL) / GPIO_AD_B0_13 (SDA)"),
+    ("LPI2C4_ALT", "GPIO_EMC_12 (SCL) / GPIO_EMC_11 (SDA)"),
+    ("LPI2C1_ALT", "GPIO_SD_B1_04 (SCL) / GPIO_SD_B1_05 (SDA)"),
+];
+
+/// Result of scanning one candidate RT106x LPI2C pin pair whose lines had external pull-ups.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct I2cBusFinding {
+    pub bus: String,
+    pub pins: String,
+    pub addrs: Vec<u8>,
+}
+
+impl I2cBusFinding {
+    pub fn from_res(res: &Res) -> Vec<I2cBusFinding> {
+        let mut out = Vec::new();
+        for (i, (bus, pins)) in I2C_BUS_META.iter().enumerate() {
+            if res.i2c_tested & (1u32 << i) == 0 {
+                continue;
+            }
+            let mut addrs = Vec::new();
+            for addr in 0x08u8..=0x77u8 {
+                if res.i2c_ack[i][(addr >> 5) as usize] & (1u32 << (addr & 31)) != 0 {
+                    addrs.push(addr);
+                }
+            }
+            out.push(I2cBusFinding {
+                bus: (*bus).to_string(),
+                pins: (*pins).to_string(),
+                addrs,
+            });
+        }
+        out
+    }
+
+    pub fn describe(&self) -> String {
+        if self.addrs.is_empty() {
+            return format!("{} [{}]: pulled high, no I2C ACKs", self.bus, self.pins);
+        }
+        let list: Vec<String> = self
+            .addrs
+            .iter()
+            .map(|&a| {
+                let h = i2c_addr_hint(a);
+                if h.is_empty() {
+                    format!("0x{a:02X}")
+                } else {
+                    format!("0x{a:02X} ({h})")
+                }
+            })
+            .collect();
+        format!("{} [{}]: {}", self.bus, self.pins, list.join(", "))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PinKind {
     /// A few clean changes: a switch or a button.
@@ -348,6 +474,12 @@ pub(crate) mod tests {
             fl_read: 0,
             ivt: Vec::<Ivt>::new(),
             used: [0; 16],
+            pull_hi: [0; 4],
+            pull_lo: [0; 4],
+            i2c_tested: 0,
+            i2c_ack: [[0; 4]; crate::abi::I2C_BUSES],
+            fl_dcd_len: 0,
+            fl_sdram_br0: 0,
         }
     }
 
@@ -430,5 +562,32 @@ pub(crate) mod tests {
         assert!(found_all(&found, &[Signal::Pin(56)]));
         assert!(!found_all(&found, &[Signal::Pin(56), Signal::Pin(4)]));
         assert!(!found_all(&found, &[]));
+    }
+
+    #[test]
+    fn pull_map_and_i2c_bus_findings_decode_cleanly() {
+        let mut r = quiet_res();
+        r.pull_hi[1] = 1 << 24; // GPIO_B1_08 (Stomp)
+        r.pull_lo[0] = 1 << 4; // GPIO_AD_B0_04 (BOOT_MODE0)
+        let pm = PullMap::from_res(&r, crate::pads::WATCH_ALL);
+        assert_eq!(pm.ext_pull_up, vec!["GPIO_B1_08 (GPIO2_IO24)".to_string()]);
+        assert_eq!(pm.ext_pull_down, vec!["GPIO_AD_B0_04 (GPIO1_IO04)".to_string()]);
+        assert!(pm.floating_count > 50);
+
+        r.i2c_tested = (1 << 1) | (1 << 2);
+        r.i2c_ack[1][0x4A >> 5] |= 1 << (0x4A & 31);
+        r.i2c_ack[1][0x4C >> 5] |= 1 << (0x4C & 31);
+        r.i2c_ack[2][0x10 >> 5] |= 1 << (0x10 & 31);
+        r.i2c_ack[2][0x53 >> 5] |= 1 << (0x53 & 31);
+        let buses = I2cBusFinding::from_res(&r);
+        assert_eq!(buses.len(), 2);
+        assert_eq!(buses[0].bus, "LPI2C2");
+        assert_eq!(buses[0].addrs, vec![0x4A, 0x4C]);
+        assert!(buses[0].describe().contains("PCM1863"));
+        assert!(buses[0].describe().contains("PCM1789"));
+        assert_eq!(buses[1].bus, "LPI2C2_ALT");
+        assert_eq!(buses[1].addrs, vec![0x10, 0x53]);
+        assert!(buses[1].describe().contains("AK4619VN"));
+        assert!(buses[1].describe().contains("24Cxx"));
     }
 }

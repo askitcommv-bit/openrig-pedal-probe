@@ -2,8 +2,8 @@
  *
  * The app writes `probe_ctrl_t` and the probe image over the boot ROM's serial downloader (SDP),
  * jumps to it, and reads `probe_res_t` (and the edge log) back over SDP once the probe has handed
- * control back to the ROM. The Rust side mirrors this file in `app/src/abi.rs`; a test there
- * checks every offset against the sizes asserted here. Change both together and bump PROBE_ABI.
+ * control back to the ROM. The Rust side mirrors this file in `src/abi.rs`; a test there checks
+ * every offset against the sizes asserted here. Change both together and bump PROBE_ABI.
  */
 #ifndef PROBE_ABI_H
 #define PROBE_ABI_H
@@ -11,8 +11,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define PROBE_ABI          1u
-#define PROBE_FW_VERSION   0x00000100u /* 0.1.0 */
+#define PROBE_ABI          2u
+#define PROBE_FW_VERSION   0x00000200u /* 0.2.0 */
 
 /* Where things live. The image runs from DTCM like the ToneX One probes did; the control block,
  * results and log sit in OCRAM2 above 0x2022_0000, which the boot ROM leaves alone in SDP mode. */
@@ -28,6 +28,11 @@
 #define PROBE_MODE_LISTEN  1u
 #define PROBE_MODE_FLASH   2u
 
+/* probe_ctrl_t.flags bits */
+#define PROBE_FLAG_PULL_SCAN    (1u << 0) /* classify pads via weak 100k PD vs 47k PU (input only) */
+#define PROBE_FLAG_FLOAT_PULLUP (1u << 1) /* apply weak 47k PU to floating non-ADC pads while listening */
+#define PROBE_FLAG_I2C_SCAN     (1u << 2) /* read-only open-drain I2C ACK scan on pulled-high LPI2C pairs */
+
 /* status bits */
 #define PROBE_ST_BAD_CTRL     (1u << 0)
 #define PROBE_ST_FLASH_INIT   (1u << 1)
@@ -38,17 +43,19 @@
 #define PROBE_PINS         128u /* GPIO1..4 x 32 bits */
 #define PROBE_ADC_CH       32u  /* ADC1 ch0-15, ADC2 ch0-15 */
 #define PROBE_MAX_IVT      16u
+#define PROBE_I2C_BUSES    8u   /* standard RT106x LPI2C1..4 primary & alt pin pairs */
 
 typedef struct {
     uint32_t magic;
     uint32_t abi;
     uint32_t mode;
     uint32_t window_ms;   /* listen time, clamped to 6000 */
-    uint32_t watch[4];    /* GPIO1..4: pads to listen on (made GPIO inputs, pad settings kept) */
+    uint32_t watch[4];    /* GPIO1..4: pads to listen on (made GPIO inputs) */
     uint32_t adc_mask;    /* bit n < 16: ADC1 channel n; bit 16 + n: ADC2 channel n */
     uint32_t drive_hi[4]; /* reference profiles only: known rail enables driven high first */
     uint32_t seq;         /* the app's step number, echoed back */
-    uint32_t rsv[4];
+    uint32_t flags;       /* PROBE_FLAG_* bitmask */
+    uint32_t rsv[3];
 } probe_ctrl_t;
 _Static_assert(sizeof(probe_ctrl_t) == 72u, "probe_ctrl_t layout");
 
@@ -97,11 +104,19 @@ typedef struct {
     uint32_t n_ivt;
     probe_ivt_t ivt[PROBE_MAX_IVT];
     uint32_t used[16];      /* bit per 64 KB block (512 blocks = 32 MB): 1 = not blank */
+    /* ABI v2 extensions: pull classification, open-drain I2C scan, DCD/SDRAM summary */
+    uint32_t pull_hi[4];    /* pads reading HIGH even with weak 100k internal pull-down (external pull-up) */
+    uint32_t pull_lo[4];    /* pads reading LOW even with weak 47k internal pull-up (external pull-down / driven) */
+    uint32_t i2c_tested;    /* bit b = candidate LPI2C bus b had both lines externally pulled HIGH and was scanned */
+    uint32_t i2c_ack[PROBE_I2C_BUSES][4]; /* 128-bit ACK map per bus (7-bit addresses 0x08..0x77) */
+    uint32_t fl_dcd_len;    /* length in bytes of first IVT's DCD block, 0 if none */
+    uint32_t fl_sdram_br0;  /* SEMC_BR0 value written by DCD (0x402F0010), 0 if not found */
 } probe_res_t;
 _Static_assert(offsetof(probe_res_t, edges) == 80u, "probe_res_t.edges");
 _Static_assert(offsetof(probe_res_t, adc_min) == 80u + 3u * 4u * PROBE_PINS, "probe_res_t.adc_min");
 _Static_assert(offsetof(probe_res_t, fl_jedec) == 1616u + 4u * PROBE_ADC_CH * 3u, "probe_res_t.fl_jedec");
-_Static_assert(sizeof(probe_res_t) == 2032u + 32u * PROBE_MAX_IVT + 64u, "probe_res_t size");
+_Static_assert(offsetof(probe_res_t, pull_hi) == 2608u, "probe_res_t.pull_hi");
+_Static_assert(sizeof(probe_res_t) == 2780u, "probe_res_t size");
 
 typedef struct {
     uint32_t meta;  /* (cycles since start >> 4) << 2 | port (0..3 = GPIO1..4) */

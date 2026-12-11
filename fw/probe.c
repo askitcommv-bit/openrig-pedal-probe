@@ -189,11 +189,226 @@ static void adc_init(uint32_t base) {
     for (uint32_t t = 0; t < 200000u && (ADC_GC(base) & (1u << 7)); t++) {}
 }
 
+static void delay_cycles(uint32_t cyc) {
+    uint32_t t0 = DWT_CYCCNT;
+    while ((uint32_t)(DWT_CYCCNT - t0) < cyc) {}
+}
+
+/* Pad settings for strictly input-mode pull classification and open-drain I2C:
+ *   bit 16: HYS (hysteresis), bits 15:14: PUS (0=100k PD, 1=47k PU, 2=100k PU),
+ *   bit 13: PUE (1=pull), bit 12: PKE (1=enable), bit 11: ODE (open-drain), bits 5:3: DSE. */
+#define PAD_PD_100K  ((1u << 16) | (0u << 14) | (1u << 13) | (1u << 12))
+#define PAD_PU_47K   ((1u << 16) | (1u << 14) | (1u << 13) | (1u << 12))
+#define PAD_I2C_OD   ((1u << 16) | (2u << 14) | (1u << 13) | (1u << 12) | (1u << 11) | (6u << 3))
+#define MUX_GPIO_SION (MUX_ALT5_GPIO | 0x10u)
+
+/* GPIO1 bits wired to ADC1/ADC2 inputs on RT106x: AD_B0_12..15 (bits 12..15) and AD_B1_00..15 (bits 16..31).
+ * Never leave an internal pull-up active on these during analog pot steps. */
+#define GPIO1_ADC_MASK 0xFFFFF000u
+
+/* Classify every watched pad in pure input mode using weak 100k pull-down vs 47k pull-up,
+ * restoring original SW_PAD_CTL immediately. Optionally leaves 47k PU on floating non-ADC pads
+ * so active-LOW buttons without external pull-up resistors register cleanly. */
+static void scan_pad_pulls(const uint32_t m[4], uint32_t cpu_hz, uint32_t pull_hi[4],
+                           uint32_t pull_lo[4], int apply_float_pu, uint32_t adc_mask) {
+    uint32_t saved_pad[4][32];
+    uint32_t settle = cpu_hz / 2000u; /* 0.5 ms */
+
+    for (uint32_t p = 0; p < 4u; p++) {
+        pull_hi[p] = 0u;
+        pull_lo[p] = 0u;
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(m[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (!mux) continue;
+            saved_pad[p][b] = REG32(PAD_OF(mux));
+            REG32(PAD_OF(mux)) = PAD_PD_100K;
+        }
+    }
+    delay_cycles(settle);
+    for (uint32_t p = 0; p < 4u; p++) {
+        pull_hi[p] = FGPIO_PSR(p) & m[p];
+    }
+
+    for (uint32_t p = 0; p < 4u; p++) {
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(m[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (!mux) continue;
+            REG32(PAD_OF(mux)) = PAD_PU_47K;
+        }
+    }
+    delay_cycles(settle);
+    for (uint32_t p = 0; p < 4u; p++) {
+        pull_lo[p] = (~FGPIO_PSR(p)) & m[p];
+    }
+
+    for (uint32_t p = 0; p < 4u; p++) {
+        uint32_t floating = m[p] & ~pull_hi[p] & ~pull_lo[p];
+        if (p == 0u && adc_mask) floating &= ~GPIO1_ADC_MASK;
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(m[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (!mux) continue;
+            if (apply_float_pu && (floating & (1u << b))) {
+                REG32(PAD_OF(mux)) = PAD_PU_47K;
+            } else {
+                REG32(PAD_OF(mux)) = saved_pad[p][b];
+            }
+        }
+    }
+    delay_cycles(settle);
+}
+
+/* Strictly read-only, open-drain I2C ACK scan on standard RT106x LPI2C1..4 pin pairs.
+ * Only scans a pair when BOTH SCL and SDA stay HIGH even against a weak 100k pull-down
+ * (proving external pull-up resistors are fitted), and sends ONLY 7-bit read pings (zero writes). */
+typedef struct {
+    uint8_t scl_port, scl_bit;
+    uint8_t sda_port, sda_bit;
+} i2c_pair_t;
+
+static const i2c_pair_t I2C_CANDIDATES[PROBE_I2C_BUSES] = {
+    { 0u, 16u, 0u, 17u }, /* 0: LPI2C1     AD_B1_00 (SCL) / AD_B1_01 (SDA) */
+    { 1u,  4u, 1u,  5u }, /* 1: LPI2C2     B0_04    (SCL) / B0_05    (SDA)  (TONEX Pedal) */
+    { 2u, 11u, 2u, 10u }, /* 2: LPI2C2_ALT SD_B1_11 (SCL) / SD_B1_10 (SDA)  (ToneX One) */
+    { 0u, 23u, 0u, 22u }, /* 3: LPI2C3     AD_B1_07 (SCL) / AD_B1_06 (SDA) */
+    { 3u, 22u, 3u, 21u }, /* 4: LPI2C3_ALT EMC_22   (SCL) / EMC_21   (SDA) */
+    { 0u, 12u, 0u, 13u }, /* 5: LPI2C4     AD_B0_12 (SCL) / AD_B0_13 (SDA) */
+    { 3u, 12u, 3u, 11u }, /* 6: LPI2C4_ALT EMC_12   (SCL) / EMC_11   (SDA) */
+    { 2u,  4u, 2u,  5u }, /* 7: LPI2C1_ALT SD_B1_04 (SCL) / SD_B1_05 (SDA) */
+};
+
+static inline void od_hi(uint8_t p, uint8_t b) { FGPIO_GDIR(p) &= ~(1u << b); }
+static inline void od_lo(uint8_t p, uint8_t b) { FGPIO_DR(p) &= ~(1u << b); FGPIO_GDIR(p) |= (1u << b); }
+static inline int  od_rd(uint8_t p, uint8_t b) { return (FGPIO_PSR(p) & (1u << b)) ? 1 : 0; }
+
+static int i2c_ping_read(const i2c_pair_t *bus, uint8_t addr7, uint32_t half_bit) {
+    /* Verify bus idle (both high) before START */
+    od_hi(bus->sda_port, bus->sda_bit);
+    od_hi(bus->scl_port, bus->scl_bit);
+    delay_cycles(half_bit);
+    if (!od_rd(bus->scl_port, bus->scl_bit) || !od_rd(bus->sda_port, bus->sda_bit)) return 0;
+
+    /* START */
+    od_lo(bus->sda_port, bus->sda_bit);
+    delay_cycles(half_bit);
+    od_lo(bus->scl_port, bus->scl_bit);
+    delay_cycles(half_bit);
+
+    /* Address byte with READ bit = 1 (strictly read-only ping, never writes a register) */
+    uint8_t byte = (uint8_t)((addr7 << 1) | 1u);
+    for (int i = 7; i >= 0; i--) {
+        if (byte & (1u << i)) od_hi(bus->sda_port, bus->sda_bit);
+        else                  od_lo(bus->sda_port, bus->sda_bit);
+        delay_cycles(half_bit);
+        od_hi(bus->scl_port, bus->scl_bit);
+        delay_cycles(half_bit);
+        od_lo(bus->scl_port, bus->scl_bit);
+        delay_cycles(half_bit);
+    }
+
+    /* ACK bit */
+    od_hi(bus->sda_port, bus->sda_bit);
+    delay_cycles(half_bit);
+    od_hi(bus->scl_port, bus->scl_bit);
+    delay_cycles(half_bit);
+    int ack = !od_rd(bus->sda_port, bus->sda_bit);
+    od_lo(bus->scl_port, bus->scl_bit);
+    delay_cycles(half_bit);
+
+    /* If a slave ACKed a read, clock out 1 dummy byte + NACK so the slave cleanly releases SDA */
+    if (ack) {
+        od_hi(bus->sda_port, bus->sda_bit);
+        for (int i = 0; i < 8; i++) {
+            delay_cycles(half_bit);
+            od_hi(bus->scl_port, bus->scl_bit);
+            delay_cycles(half_bit);
+            od_lo(bus->scl_port, bus->scl_bit);
+        }
+        /* NACK (SDA stays high) */
+        delay_cycles(half_bit);
+        od_hi(bus->scl_port, bus->scl_bit);
+        delay_cycles(half_bit);
+        od_lo(bus->scl_port, bus->scl_bit);
+        delay_cycles(half_bit);
+    }
+
+    /* STOP */
+    od_lo(bus->sda_port, bus->sda_bit);
+    delay_cycles(half_bit);
+    od_hi(bus->scl_port, bus->scl_bit);
+    delay_cycles(half_bit);
+    od_hi(bus->sda_port, bus->sda_bit);
+    delay_cycles(half_bit);
+    return ack;
+}
+
+static void scan_i2c_buses(uint32_t cpu_hz, volatile probe_res_t *r) {
+    CCM_CCGR0 |= 3u << 30;
+    CCM_CCGR1 |= 3u << 26;
+    CCM_CCGR2 |= 3u << 26;
+    CCM_CCGR3 |= 3u << 12;
+    volatile uint32_t *gpr[4] = { &GPR26, &GPR27, &GPR28, &GPR29 };
+    uint32_t half_bit = cpu_hz / 100000u; /* ~10 us half-bit -> ~50 kHz I2C */
+    uint32_t settle = cpu_hz / 2000u;
+
+    for (uint32_t i = 0; i < PROBE_I2C_BUSES; i++) {
+        const i2c_pair_t *bus = &I2C_CANDIDATES[i];
+        uint32_t scl_mux = pad_mux(bus->scl_port, bus->scl_bit);
+        uint32_t sda_mux = pad_mux(bus->sda_port, bus->sda_bit);
+        if (!scl_mux || !sda_mux) continue;
+
+        uint32_t saved_scl_mux = REG32(scl_mux);
+        uint32_t saved_sda_mux = REG32(sda_mux);
+        uint32_t saved_scl_pad = REG32(PAD_OF(scl_mux));
+        uint32_t saved_sda_pad = REG32(PAD_OF(sda_mux));
+        uint32_t saved_scl_gpr = *gpr[bus->scl_port];
+        uint32_t saved_sda_gpr = *gpr[bus->sda_port];
+
+        FGPIO_GDIR(bus->scl_port) &= ~(1u << bus->scl_bit);
+        FGPIO_GDIR(bus->sda_port) &= ~(1u << bus->sda_bit);
+        *gpr[bus->scl_port] |= (1u << bus->scl_bit);
+        *gpr[bus->sda_port] |= (1u << bus->sda_bit);
+        REG32(scl_mux) = MUX_GPIO_SION;
+        REG32(sda_mux) = MUX_GPIO_SION;
+
+        /* Confirm BOTH lines stay HIGH against 100k internal pull-down (real external pull-ups). */
+        REG32(PAD_OF(scl_mux)) = PAD_PD_100K;
+        REG32(PAD_OF(sda_mux)) = PAD_PD_100K;
+        delay_cycles(settle);
+        int both_pu = od_rd(bus->scl_port, bus->scl_bit) && od_rd(bus->sda_port, bus->sda_bit);
+
+        if (both_pu) {
+            REG32(PAD_OF(scl_mux)) = PAD_I2C_OD;
+            REG32(PAD_OF(sda_mux)) = PAD_I2C_OD;
+            delay_cycles(settle);
+            r->i2c_tested |= (1u << i);
+            for (uint8_t addr = 0x08u; addr <= 0x77u; addr++) {
+                if (i2c_ping_read(bus, addr, half_bit)) {
+                    r->i2c_ack[i][addr >> 5] |= (1u << (addr & 31u));
+                }
+            }
+        }
+
+        /* Restore pads identically to how we found them */
+        FGPIO_GDIR(bus->scl_port) &= ~(1u << bus->scl_bit);
+        FGPIO_GDIR(bus->sda_port) &= ~(1u << bus->sda_bit);
+        REG32(PAD_OF(scl_mux)) = saved_scl_pad;
+        REG32(PAD_OF(sda_mux)) = saved_sda_pad;
+        REG32(scl_mux) = saved_scl_mux;
+        REG32(sda_mux) = saved_sda_mux;
+        *gpr[bus->scl_port] = saved_scl_gpr;
+        *gpr[bus->sda_port] = saved_sda_gpr;
+    }
+}
+
 /* ── listen ─────────────────────────────────────────────────────────────────────── */
 
 static uint32_t g_last[PROBE_PINS];
 
-static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mask, const uint32_t drive_hi[4]) {
+static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mask,
+                   const uint32_t drive_hi[4], uint32_t flags) {
     volatile probe_res_t *r = RES;
     uint32_t m[4], d[4];
     for (uint32_t p = 0; p < 4u; p++) {
@@ -201,6 +416,15 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
         m[p] = safe_mask(p, watch[p]) & ~d[p];
     }
     pads_to_inputs(m, d);
+
+    if (flags & (PROBE_FLAG_PULL_SCAN | PROBE_FLAG_FLOAT_PULLUP)) {
+        uint32_t phi[4], plo[4];
+        scan_pad_pulls(m, r->cpu_hz, phi, plo, (flags & PROBE_FLAG_FLOAT_PULLUP) != 0u, adc_mask);
+        for (uint32_t p = 0; p < 4u; p++) {
+            r->pull_hi[p] = phi[p];
+            r->pull_lo[p] = plo[p];
+        }
+    }
 
     if (adc_mask) {
         CCM_CCGR1 |= (3u << 16) | (3u << 8); /* adc1, adc2 */
@@ -297,6 +521,9 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     r->log_dropped = dropped;
     r->polls = polls;
     r->adc_rounds = adc_rounds;
+    if (flags & PROBE_FLAG_I2C_SCAN) {
+        scan_i2c_buses(r->cpu_hz, r);
+    }
 }
 
 /* ── flash layout ───────────────────────────────────────────────────────────────── */
@@ -452,6 +679,47 @@ static void flash_layout(void) {
             iv->size = g_chunk[1];
         }
     }
+    /* Read-only DCD summary for the first IVT (only DCD length and SEMC_BR0 SDRAM size word;
+     * zero raw DCD or firmware bytes are ever returned). */
+    if (n_ivt > 0u) {
+        volatile probe_ivt_t *iv = &r->ivt[0];
+        if (iv->dcd != 0u && iv->dcd >= iv->self) {
+            uint32_t dcd_off = iv->off + (iv->dcd - iv->self);
+            if (dcd_off + 4u <= size && flash_read(api, dcd_off, 4u)) {
+                const uint8_t *hdr = (const uint8_t *)g_chunk;
+                if (hdr[0] == 0xD2u && hdr[3] == 0x41u) {
+                    uint32_t dlen = ((uint32_t)hdr[1] << 8) | (uint32_t)hdr[2];
+                    if (dlen >= 4u && dcd_off + dlen <= size) {
+                        r->fl_dcd_len = dlen;
+                        /* Walk big-endian DCD Write Data commands (tag 0xCC) looking only for SEMC_BR0 (0x402F0010). */
+                        uint32_t pos = 4u;
+                        while (pos + 4u <= dlen) {
+                            if (!flash_read(api, dcd_off + pos, 4u)) break;
+                            const uint8_t *ch = (const uint8_t *)g_chunk;
+                            uint8_t ctag = ch[0];
+                            uint32_t clen = ((uint32_t)ch[1] << 8) | (uint32_t)ch[2];
+                            uint8_t cpar = ch[3];
+                            if (clen < 4u || pos + clen > dlen) break;
+                            if (ctag == 0xCCu && (cpar & 0x07u) == 4u) {
+                                for (uint32_t p2 = 4u; p2 + 8u <= clen; p2 += 8u) {
+                                    if (!flash_read(api, dcd_off + pos + p2, 8u)) break;
+                                    const uint8_t *pair = (const uint8_t *)g_chunk;
+                                    uint32_t addr = ((uint32_t)pair[0] << 24) | ((uint32_t)pair[1] << 16)
+                                                  | ((uint32_t)pair[2] << 8)  | (uint32_t)pair[3];
+                                    uint32_t val  = ((uint32_t)pair[4] << 24) | ((uint32_t)pair[5] << 16)
+                                                  | ((uint32_t)pair[6] << 8)  | (uint32_t)pair[7];
+                                    if (addr == 0x402F0010u) {
+                                        r->fl_sdram_br0 = val;
+                                    }
+                                }
+                            }
+                            pos += clen;
+                        }
+                    }
+                }
+            }
+        }
+    }
     r->n_ivt = n_ivt;
 }
 
@@ -479,7 +747,7 @@ int main(void) {
             watch[p] = c->watch[p];
             drive[p] = c->drive_hi[p];
         }
-        listen(c->window_ms, watch, c->adc_mask, drive);
+        listen(c->window_ms, watch, c->adc_mask, drive, c->flags);
     } else if (mode == PROBE_MODE_FLASH) {
         if (!wdog_set(1u, 90u)) r->status |= PROBE_ST_NO_WATCHDOG;
         flash_layout();

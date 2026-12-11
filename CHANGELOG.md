@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.6 (2026-12-11)
+
+- **Input-only external pull-up / pull-down classifier (ABI v2, fw `0.2.0`):** Quiet listen now briefly switches watched pads between the RT106x's weak 100k internal pull-down and 47k internal pull-up (strictly input mode, restoring every pad afterward) to separate real external pull-ups, external pull-downs, and floating pads. Helps spot active-LOW reset lines (such as a companion MCU reset) and unpowered rail enables.
+- **Strictly read-only, open-drain I2C bus scan:** Automatically checks the 8 standard RT106x `LPI2C1..4` (primary & alt) pin pairs ONLY when both SCL and SDA stay high against a 100k internal pull-down, sending 7-bit read-only address pings (`0x08..0x77`, zero writes) to identify audio codecs (`AK4619VN`, `PCM1863`, `PCM1789`, `TLV320AIC3204`, `CS4272`, `WM8731`, etc.) and `24Cxx` EEPROMs.
+- **Weak 47k internal pull-ups on floating pads during button steps:** During First Press and Controls windows, floating non-ADC pads are given a weak 47k internal pull-up so momentary buttons without external pull-up resistors (such as `ALT` or `Bluetooth` buttons on TONEX One+) register cleanly without ever driving any pin as an output.
+- **Read-only DCD / SDRAM size detection in Flash Layout:** Walks the NXP ROM DCD header (if present in the first IVT) strictly in read-only mode to report DCD size and `SEMC_BR0` SDRAM size (e.g. 16 MB vs 32 MB) without ever returning raw firmware or DCD bytes.
+- **Step 1 SDP stability fix:** Stopped reading `IOMUXC_GPR17` (`0x400AC044`) over SDP during Step 1, because the i.MX RT106x boot ROM leaves `IOMUXC_GPR` clock-gated in SDP mode and reading it triggered a bus fault / reset on pedals not held in forced boot mode.
+- **Updated TONEX Pedal (#32) and TONEX One+ (#36) profiles:** Incorporated confirmed `PCM1863`/`PCM1789`/`24Cxx`, coupled `SAI1` pin notes (`AD_B0_05` safety note), and TONEX One+ HAB-open / stomp switch confirmations.
+
 ## v0.1.5 (2026-12-11)
 
 - **Linux release packaging fix:** stopped embedding `CARGO_MANIFEST_DIR` in Linux prebuilt release binaries (`source_build() -> None`) and ordered `RUSTFLAGS` `--remap-path-prefix` broad → specific so `scan_paths.py` passes cleanly and Linux `x86_64` tarballs attach automatically to releases.

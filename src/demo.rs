@@ -14,7 +14,7 @@ const HZ: u32 = 528_000_000;
 fn base(seq: u32, mode: u32, window_ms: u32) -> Res {
     let cycles = HZ / 1000 * window_ms;
     let mut r = Res {
-        fw_version: 0x100,
+        fw_version: 0x200,
         mode,
         seq,
         status: 0,
@@ -42,6 +42,17 @@ fn base(seq: u32, mode: u32, window_ms: u32) -> Res {
         fl_read: 0,
         ivt: Vec::new(),
         used: [0; 16],
+        pull_hi: [0x0000_3000, 0x0000_0030, 0, 0],
+        pull_lo: [0, 0, 0, 0],
+        i2c_tested: 1 << 1,
+        i2c_ack: {
+            let mut a = [[0u32; 4]; abi::I2C_BUSES];
+            a[1][0x4A >> 5] |= 1 << (0x4A & 31);
+            a[1][0x53 >> 5] |= 1 << (0x53 & 31);
+            a
+        },
+        fl_dcd_len: 184,
+        fl_sdram_br0: 0x8000_001B,
     };
     for c in 0..21usize {
         let level: u16 = [1830, 40, 4090, 2210, 980, 12, 3010, 2048, 3300, 640, 4080, 25, 1500, 2600, 3500, 210][c % 16];

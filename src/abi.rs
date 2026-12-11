@@ -1,9 +1,9 @@
 //! What the app and the probe program exchange in the pedal's RAM: the Rust side of
 //! `fw/probe_abi.h`. The tests pin every offset to the C layout.
 
-pub const ABI: u32 = 1;
+pub const ABI: u32 = 2;
 /// The probe firmware this app carries (`PROBE_FW_VERSION` in `fw/probe_abi.h`).
-pub const FW_VERSION: u32 = 0x0000_0100;
+pub const FW_VERSION: u32 = 0x0000_0200;
 pub const IMAGE_ADDR: u32 = 0x2000_0000;
 pub const CTRL_ADDR: u32 = 0x2023_0000;
 pub const RES_ADDR: u32 = 0x2023_1000;
@@ -13,10 +13,14 @@ pub const CTRL_MAGIC: u32 = 0x4342_5250;
 pub const RES_MAGIC: u32 = 0x5242_5250;
 pub const MODE_LISTEN: u32 = 1;
 pub const MODE_FLASH: u32 = 2;
+pub const FLAG_PULL_SCAN: u32 = 1 << 0;
+pub const FLAG_FLOAT_PULLUP: u32 = 1 << 1;
+pub const FLAG_I2C_SCAN: u32 = 1 << 2;
 pub const PINS: usize = 128;
 pub const ADC_CH: usize = 32;
 pub const MAX_IVT: usize = 16;
-pub const RES_SIZE: usize = 2608;
+pub const I2C_BUSES: usize = 8;
+pub const RES_SIZE: usize = 2780;
 
 pub const ST_BAD_CTRL: u32 = 1 << 0;
 pub const ST_FLASH_INIT: u32 = 1 << 1;
@@ -50,6 +54,7 @@ pub struct Ctrl {
     pub adc_mask: u32,
     pub drive_hi: [u32; 4],
     pub seq: u32,
+    pub flags: u32,
 }
 
 impl Ctrl {
@@ -59,7 +64,8 @@ impl Ctrl {
         w.push(self.adc_mask);
         w.extend(self.drive_hi);
         w.push(self.seq);
-        w.extend([0u32; 4]);
+        w.push(self.flags);
+        w.extend([0u32; 3]);
         w.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
 }
@@ -107,6 +113,18 @@ pub struct Res {
     pub fl_read: u32,
     pub ivt: Vec<Ivt>,
     pub used: [u32; 16],
+    #[serde(default)]
+    pub pull_hi: [u32; 4],
+    #[serde(default)]
+    pub pull_lo: [u32; 4],
+    #[serde(default)]
+    pub i2c_tested: u32,
+    #[serde(default)]
+    pub i2c_ack: [[u32; 4]; I2C_BUSES],
+    #[serde(default)]
+    pub fl_dcd_len: u32,
+    #[serde(default)]
+    pub fl_sdram_br0: u32,
 }
 
 struct Reader<'a> {
@@ -178,6 +196,13 @@ impl Res {
             })
             .collect();
         let used = r.u32s::<16>();
+        debug_assert_eq!(r.at, 2608);
+        let pull_hi = r.u32s::<4>();
+        let pull_lo = r.u32s::<4>();
+        let i2c_tested = r.u32();
+        let i2c_ack = std::array::from_fn(|_| r.u32s::<4>());
+        let fl_dcd_len = r.u32();
+        let fl_sdram_br0 = r.u32();
         debug_assert_eq!(r.at, RES_SIZE);
         Some(Res {
             fw_version, mode, seq, status, cpu_hz, window_cycles, polls, n_log, log_dropped, adc_rounds,
@@ -185,6 +210,12 @@ impl Res {
             fl_jedec, fl_sr, fl_size, fl_mode, fl_tag0, fl_tag400, fl_read,
             ivt: all[..n_ivt].to_vec(),
             used,
+            pull_hi,
+            pull_lo,
+            i2c_tested,
+            i2c_ack,
+            fl_dcd_len,
+            fl_sdram_br0,
         })
     }
 
@@ -225,12 +256,12 @@ mod tests {
 
     #[test]
     fn the_control_block_matches_the_c_layout() {
-        let c = Ctrl { mode: MODE_LISTEN, window_ms: 3000, watch: [1, 2, 3, 4], adc_mask: 0x8000_0001, drive_hi: [0, 0x20, 0, 0], seq: 7 };
+        let c = Ctrl { mode: MODE_LISTEN, window_ms: 3000, watch: [1, 2, 3, 4], adc_mask: 0x8000_0001, drive_hi: [0, 0x20, 0, 0], seq: 7, flags: FLAG_PULL_SCAN | FLAG_I2C_SCAN };
         let b = c.to_bytes();
         assert_eq!(b.len(), 72);
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!((w(0), w(1), w(2), w(3)), (CTRL_MAGIC, ABI, MODE_LISTEN, 3000));
-        assert_eq!((w(4), w(7), w(8), w(10), w(13)), (1, 4, 0x8000_0001, 0x20, 7));
+        assert_eq!((w(4), w(7), w(8), w(10), w(13), w(14)), (1, 4, 0x8000_0001, 0x20, 7, FLAG_PULL_SCAN | FLAG_I2C_SCAN));
     }
 
     fn res_bytes() -> Vec<u8> {

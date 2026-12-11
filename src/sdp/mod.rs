@@ -45,14 +45,16 @@ impl ChipInfo {
             && self.gpr17.is_none()
     }
 
-    /// Reads the five public registers over an open SDP session (best-effort; never fails the step).
+    /// Reads the four public always-clocked registers over an open SDP session (best-effort; never
+    /// fails the step). `IOMUXC_GPR17` is intentionally skipped over SDP because the ROM leaves
+    /// `IOMUXC_GPR` clock-gated in SDP mode and reading it triggers a bus fault / reset.
     pub fn read_over_sdp<T: transport::HidReports>(sdp: &mut Sdp<T>) -> Option<ChipInfo> {
         let info = ChipInfo {
             digprog: sdp.read_u32(0x400D_8260).ok(),
             sbmr1: sdp.read_u32(0x400F_8004).ok(),
             sbmr2: sdp.read_u32(0x400F_801C).ok(),
             ocotp_cfg3: sdp.read_u32(0x401F_4440).ok(),
-            gpr17: sdp.read_u32(0x400A_C044).ok(),
+            gpr17: None,
         };
         if info.is_empty() { None } else { Some(info) }
     }
