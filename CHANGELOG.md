@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.9 (2026-12-13)
+
+- **TONEX One+ dual verified rails (`GPIO_AD_B0_05` + `GPIO_AD_B0_00`):** Following `v0.1.8`'s discovery that nudging `GPIO_AD_B0_00` drives `GPIO_SD_B1_01` (`LPUART4_RX`) HIGH, the TONEX One+ Step 1 toggle now enables both `GPIO_AD_B0_05` and `GPIO_AD_B0_00` (both already proven safe by OpenRig running live on TONEX One+) so Bluetooth and/or 3.5 mm Type-A TRS MIDI hardware on the `GPIO_AD_B0_00` rail wakes up during Quiet listen and Controls and gets captured by the 8N1 UART/MIDI decoder.
+- **Scan-order fix (`fw 0.2.3`, same `ABI 4`):** Runs the open-drain I2C scan **before** the pull/net-coupling sweep (while keeping the 3 ms recharge settle before sampling `init[]`), so floating codec power-down pins like `AK4619VN PDN` (`GPIO_B1_04`) are not transiently pulled low before the I2C ACK scan.
+- **Updated `#32` & `#36` profiles:** Recorded `v0.1.8` confirmations (`GPIO_B0_00` as sole weak pull-down on TONEX Pedal, `B0_01 <-> B0_13` passively coupled, `GPIO_B1_09` raising `ADC1_IN9` to `3.29 V`, and `AD_B0_00 -> SD_B1_01` on TONEX One+).
+
 ## v0.1.8 (2026-12-13)
 
 - **Input-only passive net-coupling matrix & 22k pull-down strength split (ABI v4, fw `0.2.2`):** Staying 100% in input mode (`GDIR = 0`, max ~150 uA internal pull resistors), Quiet listen now splits external pull-downs into **weak pull-downs** (flips HIGH against 22k PU, ~22k-68k - prime `EN`/`RESET`/strap input candidates) vs **strong pull-downs / driven LOW** (stays LOW even against 22k PU). It then steps each floating pad to 22k PU while holding the rest at 100k PD to detect passively coupled pin pairs (such as TONEX Pedal's coupled `SAI1` clocks) and nudges weak pull-down pads to see if any other watched pin reacts (e.g., companion MCU or Bluetooth module wake/status lines).

@@ -634,9 +634,15 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     pads_to_inputs(m, d);
 
     /* Let a driven rail settle (80 ms when a verified rail is enabled, 20 ms otherwise) before
-     * pull classification, net-coupling scan, and I2C scan. */
+     * I2C scan, pull classification, and net-coupling scan. */
     uint32_t driven = d[0] | d[1] | d[2] | d[3];
     delay_cycles(driven ? (r->cpu_hz / 1000u) * 80u : (r->cpu_hz / 50u));
+
+    /* Run open-drain I2C scan BEFORE pull/net scans so floating codec PDN pins (e.g. AK4619VN
+     * GPIO_B1_04) are not transiently pulled low before the I2C ACK check. */
+    if (flags & (PROBE_FLAG_I2C_SCAN | PROBE_FLAG_I2C_PEEK)) {
+        scan_i2c_buses(r->cpu_hz, r, (flags & PROBE_FLAG_I2C_PEEK) != 0u);
+    }
 
     if (flags & (PROBE_FLAG_PULL_SCAN | PROBE_FLAG_FLOAT_PULLUP)) {
         uint32_t phi[4], plo[4];
@@ -661,9 +667,8 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     }
     for (uint32_t c = 0; c < PROBE_ADC_CH; c++) r->adc_min[c] = 0xFFFFu;
 
-    if (flags & (PROBE_FLAG_I2C_SCAN | PROBE_FLAG_I2C_PEEK)) {
-        scan_i2c_buses(r->cpu_hz, r, (flags & PROBE_FLAG_I2C_PEEK) != 0u);
-        /* Let floating pads (e.g. LPI2C1_ALT SD_B1_04/05) recharge after 100k PD test. */
+    /* Let floating / pulled-up pads (e.g. LPI2C1_ALT SD_B1_04/05) recharge before sampling init[]. */
+    if (flags & (PROBE_FLAG_I2C_SCAN | PROBE_FLAG_I2C_PEEK | PROBE_FLAG_PULL_SCAN | PROBE_FLAG_NET_SCAN)) {
         delay_cycles(r->cpu_hz / 333u); /* 3 ms */
     }
 
