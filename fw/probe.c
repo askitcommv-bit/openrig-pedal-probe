@@ -195,10 +195,11 @@ static void delay_cycles(uint32_t cyc) {
 }
 
 /* Pad settings for strictly input-mode pull classification and open-drain I2C:
- *   bit 16: HYS (hysteresis), bits 15:14: PUS (0=100k PD, 1=47k PU, 2=100k PU),
+ *   bit 16: HYS (hysteresis), bits 15:14: PUS (0=100k PD, 1=47k PU, 2=100k PU, 3=22k PU),
  *   bit 13: PUE (1=pull), bit 12: PKE (1=enable), bit 11: ODE (open-drain), bits 5:3: DSE. */
 #define PAD_PD_100K  ((1u << 16) | (0u << 14) | (1u << 13) | (1u << 12))
 #define PAD_PU_47K   ((1u << 16) | (1u << 14) | (1u << 13) | (1u << 12))
+#define PAD_PU_22K   ((1u << 16) | (3u << 14) | (1u << 13) | (1u << 12))
 #define PAD_I2C_OD   ((1u << 16) | (2u << 14) | (1u << 13) | (1u << 12) | (1u << 11) | (6u << 3))
 #define MUX_GPIO_SION (MUX_ALT5_GPIO | 0x10u)
 
@@ -258,6 +259,137 @@ static void scan_pad_pulls(const uint32_t m[4], uint32_t cpu_hz, uint32_t pull_h
         }
     }
     delay_cycles(settle);
+}
+
+/* Input-only (GDIR=0, max ~150 uA) 22k pull-down strength split and passive net-coupling scan:
+ *  1) Measures which `pull_lo` pads stay LOW even against 22k internal PU (`pull_lo_22k`),
+ *     separating driven-LOW / <=10k straps from weak 22k-68k pull-down resistors (EN/RESET inputs).
+ *  2) Tests floating pads one-by-one with 22k PU against 100k PD on all other floating pads to find
+ *     passively coupled trace/resistor pin pairs (e.g. MCLK/BCLK/WCLK bridges) without driving outputs.
+ *  3) Nudges each weak-pull-down pad one-by-one with 22k PU (still input-only) for 2 ms and records
+ *     if any other watched pad reacts (e.g. a companion chip enable/reset waking up a status line). */
+static void scan_net_coupling(const uint32_t m[4], const uint32_t pull_hi[4],
+                              const uint32_t pull_lo[4], uint32_t cpu_hz, volatile probe_res_t *r) {
+    uint32_t saved_pad[4][32];
+    uint32_t settle = cpu_hz / 2000u;     /* 0.5 ms */
+    uint32_t pair_wait = cpu_hz / 12500u; /* 80 us */
+    uint32_t trig_wait = cpu_hz / 500u;   /* 2 ms */
+
+    for (uint32_t p = 0; p < 4u; p++) {
+        r->pull_lo_22k[p] = 0u;
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(m[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (mux) saved_pad[p][b] = REG32(PAD_OF(mux));
+        }
+    }
+
+    /* 1) Strong vs weak pull-downs: apply 22k PU to every `pull_lo` pad in input mode. */
+    for (uint32_t p = 0; p < 4u; p++) {
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(pull_lo[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (mux) REG32(PAD_OF(mux)) = PAD_PU_22K;
+        }
+    }
+    delay_cycles(settle);
+    uint32_t lo22[4];
+    for (uint32_t p = 0; p < 4u; p++) {
+        lo22[p] = (~FGPIO_PSR(p)) & pull_lo[p];
+        r->pull_lo_22k[p] = lo22[p];
+    }
+    for (uint32_t p = 0; p < 4u; p++) {
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(pull_lo[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (mux) REG32(PAD_OF(mux)) = saved_pad[p][b];
+        }
+    }
+    delay_cycles(settle);
+
+    /* 2) Floating-pad passive coupling matrix (all floating pads start at 100k PD). */
+    uint32_t fl[4];
+    for (uint32_t p = 0; p < 4u; p++) {
+        fl[p] = m[p] & ~pull_hi[p] & ~pull_lo[p];
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(fl[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (mux) REG32(PAD_OF(mux)) = PAD_PD_100K;
+        }
+    }
+    delay_cycles(settle);
+    uint32_t base_fl[4];
+    for (uint32_t p = 0; p < 4u; p++) base_fl[p] = FGPIO_PSR(p) & fl[p];
+
+    uint32_t n_pairs = 0u;
+    for (uint32_t p = 0; p < 4u; p++) {
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(fl[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (!mux) continue;
+            uint32_t idx_a = p * 32u + b;
+            REG32(PAD_OF(mux)) = PAD_PU_22K;
+            delay_cycles(pair_wait);
+            for (uint32_t q = p; q < 4u; q++) {
+                uint32_t rose = (FGPIO_PSR(q) & fl[q]) & ~base_fl[q];
+                if (q == p) rose &= (b == 31u) ? 0u : ~((1u << (b + 1u)) - 1u); /* only j > i */
+                while (rose && n_pairs < PROBE_MAX_PAIRS) {
+                    uint32_t jb = (uint32_t)__builtin_ctz(rose);
+                    rose &= rose - 1u;
+                    volatile probe_pair_t *pr = &r->pairs[n_pairs++];
+                    pr->a = (uint8_t)idx_a;
+                    pr->b = (uint8_t)(q * 32u + jb);
+                    pr->kind = 1u;
+                    pr->flags = 1u;
+                }
+            }
+            REG32(PAD_OF(mux)) = PAD_PD_100K;
+            delay_cycles(pair_wait);
+        }
+    }
+
+    /* Restore all pads before checking weak-pull-down trigger reactions. */
+    for (uint32_t p = 0; p < 4u; p++) {
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(m[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (mux) REG32(PAD_OF(mux)) = saved_pad[p][b];
+        }
+    }
+    delay_cycles(cpu_hz / 500u); /* 2 ms */
+
+    /* 3) Weak pull-down trigger scan: nudge each pad in (pull_lo & ~lo22) with 22k PU (input-only). */
+    uint32_t base_all[4];
+    for (uint32_t p = 0; p < 4u; p++) base_all[p] = FGPIO_PSR(p) & m[p];
+    for (uint32_t p = 0; p < 4u; p++) {
+        uint32_t weak = pull_lo[p] & ~lo22[p];
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(weak & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (!mux) continue;
+            uint32_t idx_a = p * 32u + b;
+            REG32(PAD_OF(mux)) = PAD_PU_22K;
+            delay_cycles(trig_wait);
+            for (uint32_t q = 0; q < 4u; q++) {
+                uint32_t now_q = FGPIO_PSR(q) & m[q];
+                uint32_t diff = now_q ^ base_all[q];
+                if (q == p) diff &= ~(1u << b);
+                while (diff && n_pairs < PROBE_MAX_PAIRS) {
+                    uint32_t jb = (uint32_t)__builtin_ctz(diff);
+                    diff &= diff - 1u;
+                    volatile probe_pair_t *pr = &r->pairs[n_pairs++];
+                    pr->a = (uint8_t)idx_a;
+                    pr->b = (uint8_t)(q * 32u + jb);
+                    pr->kind = 2u;
+                    pr->flags = (now_q & (1u << jb)) ? 1u : 0u;
+                }
+            }
+            REG32(PAD_OF(mux)) = saved_pad[p][b];
+            delay_cycles(settle);
+        }
+    }
+    r->pair_count = n_pairs;
+    delay_cycles(cpu_hz / 500u); /* 2 ms settle before listen */
 }
 
 /* Strictly read-only, open-drain I2C ACK scan on standard RT106x LPI2C1..4 pin pairs.
@@ -501,12 +633,20 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     }
     pads_to_inputs(m, d);
 
+    /* Let a driven rail settle (80 ms when a verified rail is enabled, 20 ms otherwise) before
+     * pull classification, net-coupling scan, and I2C scan. */
+    uint32_t driven = d[0] | d[1] | d[2] | d[3];
+    delay_cycles(driven ? (r->cpu_hz / 1000u) * 80u : (r->cpu_hz / 50u));
+
     if (flags & (PROBE_FLAG_PULL_SCAN | PROBE_FLAG_FLOAT_PULLUP)) {
         uint32_t phi[4], plo[4];
         scan_pad_pulls(m, r->cpu_hz, phi, plo, (flags & PROBE_FLAG_FLOAT_PULLUP) != 0u, adc_mask);
         for (uint32_t p = 0; p < 4u; p++) {
             r->pull_hi[p] = phi[p];
             r->pull_lo[p] = plo[p];
+        }
+        if (flags & PROBE_FLAG_NET_SCAN) {
+            scan_net_coupling(m, phi, plo, r->cpu_hz, r);
         }
     }
 
@@ -521,12 +661,10 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     }
     for (uint32_t c = 0; c < PROBE_ADC_CH; c++) r->adc_min[c] = 0xFFFFu;
 
-    /* Let a driven rail settle, then optionally scan & pre-peek I2C before starting the window. */
-    uint32_t settle = DWT_CYCCNT;
-    while ((uint32_t)(DWT_CYCCNT - settle) < (r->cpu_hz / 50u)) {} /* 20 ms */
-
     if (flags & (PROBE_FLAG_I2C_SCAN | PROBE_FLAG_I2C_PEEK)) {
         scan_i2c_buses(r->cpu_hz, r, (flags & PROBE_FLAG_I2C_PEEK) != 0u);
+        /* Let floating pads (e.g. LPI2C1_ALT SD_B1_04/05) recharge after 100k PD test. */
+        delay_cycles(r->cpu_hz / 333u); /* 3 ms */
     }
 
     if (window_ms > 6000u) window_ms = 6000u;

@@ -107,6 +107,7 @@ pub fn known_device_label(vid: u16, pid: u16) -> Option<&'static str> {
         (0x1FC9, 0x0135) => Some("NXP i.MX RT106x SDP"),
         (0x1FC9, 0x0145) => Some("NXP i.MX RT101x ROM loader"),
         (0x1FC9, 0x0146) => Some("NXP ROM loader"),
+        (0x1963, 0x0068) => Some("IK Multimedia TONEX Pedal"),
         (0x1963, 0x00D1) => Some("IK Multimedia TONEX One"),
         (0x0483, 0xDF11) => Some("STMicroelectronics STM32 DFU"),
         (0x303A, 0x0002) => Some("Espressif ESP32-S2 DFU"),

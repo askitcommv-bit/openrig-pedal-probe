@@ -1,9 +1,9 @@
 //! What the app and the probe program exchange in the pedal's RAM: the Rust side of
 //! `fw/probe_abi.h`. The tests pin every offset to the C layout.
 
-pub const ABI: u32 = 3;
+pub const ABI: u32 = 4;
 /// The probe firmware this app carries (`PROBE_FW_VERSION` in `fw/probe_abi.h`).
-pub const FW_VERSION: u32 = 0x0000_0201;
+pub const FW_VERSION: u32 = 0x0000_0202;
 pub const IMAGE_ADDR: u32 = 0x2000_0000;
 pub const CTRL_ADDR: u32 = 0x2023_0000;
 pub const RES_ADDR: u32 = 0x2023_1000;
@@ -17,13 +17,15 @@ pub const FLAG_PULL_SCAN: u32 = 1 << 0;
 pub const FLAG_FLOAT_PULLUP: u32 = 1 << 1;
 pub const FLAG_I2C_SCAN: u32 = 1 << 2;
 pub const FLAG_I2C_PEEK: u32 = 1 << 3;
+pub const FLAG_NET_SCAN: u32 = 1 << 4;
 pub const PINS: usize = 128;
 pub const ADC_CH: usize = 32;
 pub const MAX_IVT: usize = 16;
 pub const I2C_BUSES: usize = 8;
 pub const I2C_MAX_PEEKS: usize = 6;
 pub const I2C_PEEK_LEN: usize = 16;
-pub const RES_SIZE: usize = 3000;
+pub const MAX_PAIRS: usize = 32;
+pub const RES_SIZE: usize = 3148;
 
 pub const ST_BAD_CTRL: u32 = 1 << 0;
 pub const ST_FLASH_INIT: u32 = 1 << 1;
@@ -95,6 +97,16 @@ pub struct I2cPeek {
     pub post: [u8; I2C_PEEK_LEN],
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PinPair {
+    pub a: u8,
+    pub b: u8,
+    /// 1 = floating pads passively coupled, 2 = weak pull-down pad nudged `b`
+    pub kind: u8,
+    /// bit 0: `b` went HIGH (else went LOW)
+    pub flags: u8,
+}
+
 /// What one probe run sends back.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Res {
@@ -140,6 +152,10 @@ pub struct Res {
     pub fl_sdram_br0: u32,
     #[serde(default)]
     pub i2c_peeks: Vec<I2cPeek>,
+    #[serde(default)]
+    pub pull_lo_22k: [u32; 4],
+    #[serde(default)]
+    pub pairs: Vec<PinPair>,
 }
 
 struct Reader<'a> {
@@ -234,6 +250,18 @@ impl Res {
             r.at += I2C_PEEK_LEN;
             all_peeks.push(I2cPeek { bus, addr, flags, pre, post });
         }
+        debug_assert_eq!(r.at, 3000);
+        let pull_lo_22k = r.u32s::<4>();
+        let n_pairs = (r.u32() as usize).min(MAX_PAIRS);
+        let mut all_pairs = Vec::with_capacity(MAX_PAIRS);
+        for _ in 0..MAX_PAIRS {
+            let a = r.b[r.at];
+            let b = r.b[r.at + 1];
+            let kind = r.b[r.at + 2];
+            let flags = r.b[r.at + 3];
+            r.at += 4;
+            all_pairs.push(PinPair { a, b, kind, flags });
+        }
         debug_assert_eq!(r.at, RES_SIZE);
         Some(Res {
             fw_version, mode, seq, status, cpu_hz, window_cycles, polls, n_log, log_dropped, adc_rounds,
@@ -248,6 +276,8 @@ impl Res {
             fl_dcd_len,
             fl_sdram_br0,
             i2c_peeks: all_peeks[..n_peeks].to_vec(),
+            pull_lo_22k,
+            pairs: all_pairs[..n_pairs].to_vec(),
         })
     }
 
@@ -311,6 +341,9 @@ mod tests {
         put(2032, 0x1000);
         put(2032 + 32, 0x20_0000);
         put(2032 + 32 * 16 + 4, 0x8000_0001); // used[1]
+        put(3000, 0x0000_0010); // pull_lo_22k[0]
+        put(3016, 1); // pair_count = 1
+        b[3020..3024].copy_from_slice(&[5, 47, 1, 1]); // AD_B0_05 <-> B0_15, kind 1, HIGH
         b
     }
 
@@ -324,6 +357,8 @@ mod tests {
         assert_eq!(r.fl_jedec, 0x0018_40EF);
         assert_eq!(r.ivt.iter().map(|i| i.off).collect::<Vec<_>>(), vec![0x1000, 0x20_0000]);
         assert_eq!(r.used[1], 0x8000_0001);
+        assert_eq!(r.pull_lo_22k[0], 0x0000_0010);
+        assert_eq!(r.pairs, vec![PinPair { a: 5, b: 47, kind: 1, flags: 1 }]);
     }
 
     #[test]

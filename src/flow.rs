@@ -2,7 +2,7 @@
 //! about it. No drawing and no USB here, so all of it is testable.
 
 use crate::abi::{self, Ctrl};
-use crate::analysis::{self, Activity, Baseline, I2cBusFinding, I2cPeekFinding, PullMap};
+use crate::analysis::{self, Activity, Baseline, I2cBusFinding, I2cPeekFinding, NetCoupling, PullMap};
 use crate::flash::FlashLayout;
 use crate::profile::Profile;
 use crate::sdp::{ChipInfo, UsbHint};
@@ -99,6 +99,7 @@ pub struct Session {
     pub sample_rate: Option<f64>,
     pub baseline: Option<Baseline>,
     pub pull_map: Option<PullMap>,
+    pub net_couplings: Vec<NetCoupling>,
     pub i2c_buses: Vec<I2cBusFinding>,
     pub i2c_peeks: Vec<I2cPeekFinding>,
     /// Whether the profile's optional verified rail enable (`optional_drive_hi`) is active.
@@ -131,6 +132,7 @@ impl Session {
             sample_rate: None,
             baseline: None,
             pull_map: None,
+            net_couplings: Vec::new(),
             i2c_buses: Vec::new(),
             i2c_peeks: Vec::new(),
             optional_drive: profile.optional_drive_default,
@@ -213,7 +215,7 @@ impl Session {
 
     pub fn listen_ctrl(&mut self, window_ms: u32) -> Ctrl {
         let flags = match self.step {
-            Step::Quiet => abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK,
+            Step::Quiet => abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK | abi::FLAG_NET_SCAN,
             Step::Sanity | Step::Controls => abi::FLAG_FLOAT_PULLUP | abi::FLAG_I2C_PEEK,
             _ => 0,
         };
@@ -254,8 +256,11 @@ impl Session {
         let empty = Baseline { watch: self.profile.watch, ..Baseline::default() };
         let mut quiet = Activity::diff(&out.res, &empty);
         quiet.adcs.clear(); // knob levels at rest aren't activity
+        let quiet_tl = Self::timelines(out, &quiet);
+        quiet.attach_uart(&quiet_tl);
         self.quiet = Some(quiet);
         self.pull_map = Some(PullMap::from_res(&out.res, self.profile.watch));
+        self.net_couplings = NetCoupling::from_res(&out.res);
         self.i2c_buses = I2cBusFinding::from_res(&out.res);
         self.i2c_peeks = I2cPeekFinding::from_res(&out.res);
         self.baseline = Some(base);
@@ -268,11 +273,12 @@ impl Session {
 
     pub fn on_sanity(&mut self, out: &RunOut) {
         self.note_run(out);
-        let act = self.diff(out);
+        let mut act = self.diff(out);
+        let timelines = Self::timelines(out, &act);
+        act.attach_uart(&timelines);
         // A sanity press that worked is also the first named control.
         if !act.is_empty() {
             let name = self.profile.sanity_name;
-            let timelines = Self::timelines(out, &act);
             self.findings.retain(|f| f.name != name);
             self.findings.push(Finding { name: name.into(), detected: true, activity: act.clone(), timelines });
         }
@@ -295,8 +301,9 @@ impl Session {
 
     pub fn on_control(&mut self, out: &RunOut) {
         self.note_run(out);
-        let activity = self.diff(out);
+        let mut activity = self.diff(out);
         let timelines = Self::timelines(out, &activity);
+        activity.attach_uart(&timelines);
         self.candidate = Some(Candidate { activity, timelines });
     }
 

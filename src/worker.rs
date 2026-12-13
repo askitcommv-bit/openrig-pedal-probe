@@ -192,8 +192,9 @@ impl Backend for UsbBackend {
         }
         let listen = ctrl.mode == abi::MODE_LISTEN;
         let start = Instant::now();
-        // The probe measures its clock (10 ms) and lets pads settle (20 ms) before the window.
-        let busy_for = if listen { Duration::from_millis(ctrl.window_ms as u64 + 60) } else { Duration::from_secs(2) };
+        // The probe measures its clock (10 ms), settles rails (20-80 ms), and optionally runs pull/net/I2C scans.
+        let extra_ms = if ctrl.flags & (abi::FLAG_NET_SCAN | abi::FLAG_I2C_SCAN) != 0 { 220 } else { 90 };
+        let busy_for = if listen { Duration::from_millis(ctrl.window_ms as u64 + extra_ms) } else { Duration::from_secs(2) };
         let give_up = busy_for + if listen { Duration::from_secs(20) } else { Duration::from_secs(120) };
         loop {
             let t = start.elapsed();
@@ -227,7 +228,7 @@ impl Backend for UsbBackend {
 #[cfg(test)]
 mod live_tests {
     use super::*;
-    use crate::analysis::{I2cBusFinding, I2cPeekFinding, PullMap};
+    use crate::analysis::{I2cBusFinding, I2cPeekFinding, NetCoupling, PullMap};
     use crate::flash::FlashLayout;
     use crate::pads;
 
@@ -252,7 +253,7 @@ mod live_tests {
             adc_mask: pads::ADC_ALL,
             drive_hi: [0; 4],
             seq: 1,
-            flags: abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK,
+            flags: abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK | abi::FLAG_NET_SCAN,
         };
         let out = usb
             .run(&ctrl_listen, &mut |msg, _| println!("  [listen] {msg}"))
@@ -276,6 +277,11 @@ mod live_tests {
         }
         for p in &pm.ext_pull_down {
             println!("  PULL_DOWN: {p}");
+        }
+        let couplings = NetCoupling::from_res(&out.res);
+        println!("Net couplings: {}", couplings.len());
+        for nc in &couplings {
+            println!("  NET: {}", nc.describe());
         }
 
         let buses = I2cBusFinding::from_res(&out.res);

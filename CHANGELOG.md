@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.8 (2026-12-13)
+
+- **Input-only passive net-coupling matrix & 22k pull-down strength split (ABI v4, fw `0.2.2`):** Staying 100% in input mode (`GDIR = 0`, max ~150 uA internal pull resistors), Quiet listen now splits external pull-downs into **weak pull-downs** (flips HIGH against 22k PU, ~22k-68k - prime `EN`/`RESET`/strap input candidates) vs **strong pull-downs / driven LOW** (stays LOW even against 22k PU). It then steps each floating pad to 22k PU while holding the rest at 100k PD to detect passively coupled pin pairs (such as TONEX Pedal's coupled `SAI1` clocks) and nudges weak pull-down pads to see if any other watched pin reacts (e.g., companion MCU or Bluetooth module wake/status lines).
+- **Automatic 8N1 UART & MIDI byte soft-decoder:** For any `SerialBurst` or `Serial` pin captured in Quiet listen, First press, or Controls, Pedal Probe now decodes 8N1 UART frames directly from the high-resolution edge timeline (testing normal and inverted polarity, verifying stop bits) and prints both hex bytes and human-readable MIDI (`Note On`, `Note Off`, `CC`, `PC`, `Clock`, `SysEx`) or ASCII summaries.
+- **Fixed `GPIO_SD_B1_04`/`SD_B1_05` 1 us startup ghost edge (TONEX Pedal `#32`):** Added a 3 ms recharge settle after `scan_i2c_buses()` restores pull-ups (before sampling `init[p]`), and moved the rail settle (`80 ms` when an optional rail is enabled, `20 ms` otherwise) ahead of the pull scan so RC rails like TONEX One+ `GPIO_AD_B1_03` finish settling cleanly.
+- **Filtered `AK4619VN` cyclic I2C auto-increment noise (TONEX One+ `#36`):** Read-only 16-byte I2C snapshots now detect cyclic register-pointer wraparounds (such as `AK4619VN`'s 21-register map where `pre[0..11] == post[5..16]`), labeling them `(auto-incrementing register pointer)` in Quiet listen instead of flagging false `CHANGED` diffs on every Controls step.
+- **Updated profiles & USB IDs:** Recorded confirmed TONEX One+ `v0.1.7` controls (`Volume`, `Bass`, `Mid`, `Treble`, `ALT`, `Stomp`, BT pairing = `ALT + Stomp`), updated TONEX Pedal `LPI2C3 0x2C` and `EXT. CONTROL` notes, and added `1963:0068` (`IK Multimedia TONEX Pedal`) to USB discovery labels.
+
 ## v0.1.7 (2026-12-11)
 
 - **Strictly read-only 16-byte raw I2C snapshots & change detection (ABI v3, fw `0.2.1`):** For every non-EEPROM I2C address that ACKs on an externally pulled-up `LPI2C1..4` bus (such as `0x2C` on `LPI2C3` on full-size TONEX Pedal, or `0x10` `AK4619VN` on TONEX One+), Pedal Probe now sends a pure open-drain read (`START -> (addr<<1 | 1) -> 16 bytes -> NACK -> STOP`, zero write bytes, bounded clock-stretch wait for MCU slaves) both before and after every Quiet/Controls window. Any byte change during a Controls step is flagged automatically as detected control activity.
@@ -30,8 +38,8 @@
 ## v0.1.3 (2026-12-11)
 
 - **TONEX Plug discovery profile**: strictly listen-only profile (`drive_hi = 0`) for the battery-powered TONEX Plug (IK000202), with Plug-specific recovery/boot instructions and control presets (`Preset Up/Down`, `Volume +/-`, `Power`, headphone/input jack detect, Bluetooth).
-- **Broader USB VID:PID discovery on Step 1** (Windows, macOS, Linux): when no i.MX RT106x SDP loader (`1FC9:0135`) is found, Pedal Probe now identifies other NXP boot ROMs (`1FC9:XXXX`), IK Multimedia devices (`1963:XXXX` normal firmware or IK DFU), and common non-NXP MCU bootloaders (STM32 DFU, Espressif, Nordic, GigaDevice, RP2040/2350) with product strings — and lets you save/share a discovery report right from Step 1 (also when secure boot is closed).
-- **Read-only chip identity & boot-strap registers over SDP**: when connected to an open i.MX RT106x, reads public `USB_ANALOG_DIGPROG` (silicon rev), `OCOTP_CFG3` (speed grade & feature fuses — never unique chip IDs), `SRC_SBMR1`/`SRC_SBMR2` (boot straps & mode), and `IOMUXC_GPR17` (FlexRAM layout) before running any code.
+- **Broader USB VID:PID discovery on Step 1** (Windows, macOS, Linux): when no i.MX RT106x SDP loader (`1FC9:0135`) is found, Pedal Probe now identifies other NXP boot ROMs (`1FC9:XXXX`), IK Multimedia devices (`1963:XXXX` normal firmware or IK DFU), and common non-NXP MCU bootloaders (STM32 DFU, Espressif, Nordic, GigaDevice, RP2040/2350) with product strings, and lets you save/share a discovery report right from Step 1 (also when secure boot is closed).
+- **Read-only chip identity & boot-strap registers over SDP**: when connected to an open i.MX RT106x, reads public `USB_ANALOG_DIGPROG` (silicon rev), `OCOTP_CFG3` (speed grade & feature fuses, never unique chip IDs), `SRC_SBMR1`/`SRC_SBMR2` (boot straps & mode), and `IOMUXC_GPR17` (FlexRAM layout) before running any code.
 - **Resting ADC levels in the report**: Quiet listen now saves deduplicated resting ADC readings (~3.3 V reference) so battery voltage dividers, resistor-ladder buttons, and jack-sense lines show up automatically.
 
 ## v0.1.2 (2026-12-11)

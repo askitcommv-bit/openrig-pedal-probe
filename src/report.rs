@@ -1,7 +1,7 @@
 //! The report the user attaches to the GitHub issue: findings only (pads, levels, timings, flash
 //! layout), never any of the pedal's memory contents.
 
-use crate::analysis::{Activity, I2cBusFinding, I2cPeekFinding, PullMap, RestAdc};
+use crate::analysis::{Activity, I2cBusFinding, I2cPeekFinding, NetCoupling, PullMap, RestAdc};
 use crate::flash::FlashLayout;
 use crate::flow::{Check, Finding, Session};
 use crate::sdp::{ChipInfo, UsbHint};
@@ -29,6 +29,8 @@ pub struct Report {
     pub rest_adcs: Vec<RestAdc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_map: Option<PullMap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub net_couplings: Vec<NetCoupling>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub i2c_buses: Vec<I2cBusFinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -88,6 +90,7 @@ impl Report {
             }),
             rest_adcs: s.baseline.as_ref().map(|b| b.rest_adcs()).unwrap_or_default(),
             pull_map: s.pull_map.clone(),
+            net_couplings: s.net_couplings.clone(),
             i2c_buses: s.i2c_buses.clone(),
             i2c_peeks: s.i2c_peeks.clone(),
             optional_drive_enabled: (s.optional_drive && !s.profile.optional_drive_label.is_empty())
@@ -119,12 +122,19 @@ impl Report {
                 .reported_checks()
                 .into_iter()
                 .map(|(n, c)| {
-                    let state = match c {
-                        Check::Found => "confirmed where issue #32 reported it",
-                        Check::Different => "found on different pins/ADC than reported",
-                        Check::NotYet => "not tried",
+                    let src = if s.profile.issue_label.contains("#32") {
+                        "issue #32"
+                    } else if s.profile.issue_label.contains("#36") {
+                        "issue #36"
+                    } else {
+                        "earlier reports"
                     };
-                    (n.to_string(), state.to_string())
+                    let state = match c {
+                        Check::Found => format!("confirmed where {src} reported it"),
+                        Check::Different => "found on different pins/ADC than reported".to_string(),
+                        Check::NotYet => "not tried".to_string(),
+                    };
+                    (n.to_string(), state)
                 })
                 .collect(),
             flash: s.flash.clone(),
@@ -200,11 +210,30 @@ impl Report {
                     let _ = writeln!(m, "- {p}");
                 }
             }
-            if !pm.ext_pull_down.is_empty() {
+            if !pm.weak_pull_down.is_empty() || !pm.strong_pull_down.is_empty() {
+                if !pm.weak_pull_down.is_empty() {
+                    let _ = writeln!(m, "\nWeak external pull-downs (low vs 47k PU, flips high vs 22k PU - ~22k-68k EN/RESET/strap candidates):");
+                    for p in &pm.weak_pull_down {
+                        let _ = writeln!(m, "- {p}");
+                    }
+                }
+                if !pm.strong_pull_down.is_empty() {
+                    let _ = writeln!(m, "\nStrong pull-downs / driven LOW (stays low even against 22k PU):");
+                    for p in &pm.strong_pull_down {
+                        let _ = writeln!(m, "- {p}");
+                    }
+                }
+            } else if !pm.ext_pull_down.is_empty() {
                 let _ = writeln!(m, "\nExternally pulled LOW / driven low (stays low against 47k pull-up):");
                 for p in &pm.ext_pull_down {
                     let _ = writeln!(m, "- {p}");
                 }
+            }
+        }
+        if !self.net_couplings.is_empty() {
+            let _ = writeln!(m, "\n## Passive net-coupling and weak pull-up reactions (input-only, GDIR=0)\n");
+            for nc in &self.net_couplings {
+                let _ = writeln!(m, "- {}", nc.describe());
             }
         }
         if !self.i2c_buses.is_empty() {
@@ -268,7 +297,14 @@ impl Report {
             }
         }
         if !self.reported_checks.is_empty() {
-            let _ = writeln!(m, "\n## Cross-check against issue #32 findings\n");
+            let heading = if self.hardware_title.contains("issue #32") {
+                "Cross-check against issue #32 findings"
+            } else if self.hardware_title.contains("issue #36") {
+                "Cross-check against issue #36 findings"
+            } else {
+                "Cross-check against reported findings"
+            };
+            let _ = writeln!(m, "\n## {heading}\n");
             for (n, st) in &self.reported_checks {
                 let _ = writeln!(m, "- {n}: {st}");
             }

@@ -11,8 +11,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define PROBE_ABI          3u
-#define PROBE_FW_VERSION   0x00000201u /* 0.2.1 */
+#define PROBE_ABI          4u
+#define PROBE_FW_VERSION   0x00000202u /* 0.2.2 */
 
 /* Where things live. The image runs from DTCM like the ToneX One probes did; the control block,
  * results and log sit in OCRAM2 above 0x2022_0000, which the boot ROM leaves alone in SDP mode. */
@@ -33,6 +33,7 @@
 #define PROBE_FLAG_FLOAT_PULLUP (1u << 1) /* apply weak 47k PU to floating non-ADC pads while listening */
 #define PROBE_FLAG_I2C_SCAN     (1u << 2) /* read-only open-drain I2C ACK scan on pulled-high LPI2C pairs */
 #define PROBE_FLAG_I2C_PEEK     (1u << 3) /* read-only 16-byte raw I2C pre/post snapshots on non-EEPROM ACKs */
+#define PROBE_FLAG_NET_SCAN     (1u << 4) /* input-only 22k pull-down strength + net-coupling matrix */
 
 /* status bits */
 #define PROBE_ST_BAD_CTRL     (1u << 0)
@@ -47,6 +48,15 @@
 #define PROBE_I2C_BUSES     8u  /* standard RT106x LPI2C1..4 primary & alt pin pairs */
 #define PROBE_I2C_MAX_PEEKS 6u  /* max non-EEPROM I2C devices snapshotted per run */
 #define PROBE_I2C_PEEK_LEN  16u /* raw bytes per strictly read-only I2C snapshot */
+#define PROBE_MAX_PAIRS     32u /* max input-only coupled / triggered pin pairs recorded */
+
+typedef struct {
+    uint8_t a;     /* pin index 0..127 that received weak 22k input-only pull-up */
+    uint8_t b;     /* other pin index 0..127 that reacted */
+    uint8_t kind;  /* 1 = floating pads passively coupled, 2 = weak pull-down pad nudged `b` */
+    uint8_t flags; /* bit 0: `b` went HIGH (else went LOW) */
+} probe_pair_t;
+_Static_assert(sizeof(probe_pair_t) == 4u, "probe_pair_t layout");
 
 typedef struct {
     uint8_t bus;      /* index 0..7 in I2C_CANDIDATES */
@@ -127,13 +137,18 @@ typedef struct {
     /* ABI v3 extensions: strictly read-only 16-byte raw I2C snapshots (pre & post listen window) */
     uint32_t i2c_peek_count;
     probe_i2c_peek_t i2c_peeks[PROBE_I2C_MAX_PEEKS];
+    /* ABI v4 extensions: input-only 22k pull-down strength split + passive net-coupling pairs */
+    uint32_t pull_lo_22k[4]; /* pads still LOW even against 22k internal pull-up (strong PD / driven LOW) */
+    uint32_t pair_count;
+    probe_pair_t pairs[PROBE_MAX_PAIRS];
 } probe_res_t;
 _Static_assert(offsetof(probe_res_t, edges) == 80u, "probe_res_t.edges");
 _Static_assert(offsetof(probe_res_t, adc_min) == 80u + 3u * 4u * PROBE_PINS, "probe_res_t.adc_min");
 _Static_assert(offsetof(probe_res_t, fl_jedec) == 1616u + 4u * PROBE_ADC_CH * 3u, "probe_res_t.fl_jedec");
 _Static_assert(offsetof(probe_res_t, pull_hi) == 2608u, "probe_res_t.pull_hi");
 _Static_assert(offsetof(probe_res_t, i2c_peek_count) == 2780u, "probe_res_t.i2c_peek_count");
-_Static_assert(sizeof(probe_res_t) == 3000u, "probe_res_t size");
+_Static_assert(offsetof(probe_res_t, pull_lo_22k) == 3000u, "probe_res_t.pull_lo_22k");
+_Static_assert(sizeof(probe_res_t) == 3148u, "probe_res_t size");
 
 typedef struct {
     uint32_t meta;  /* (cycles since start >> 4) << 2 | port (0..3 = GPIO1..4) */

@@ -2,7 +2,7 @@
 
 Helps bring [OpenRig](https://askit.fun) to new pedals built on NXP i.MX RT chips - starting with the full-size **TONEX Pedal** ([issue #32](https://github.com/askitcommv-bit/openrig-tonex-one/issues/32)), **TONEX One+** ([issue #36](https://github.com/askitcommv-bit/openrig-tonex-one/issues/36), 3.5 mm TRS MIDI + Bluetooth), and **TONEX Plug** (pocket headphone amp with Bluetooth).
 
-The app runs a small listen-only program from the pedal's RAM, classifies external pull-ups/pull-downs and open-drain I2C devices (codecs/EEPROMs), guides you through pressing each footswitch and turning each knob, and saves a report of where every control is wired and how the flash and SDRAM (via DCD `SEMC_BR0`) are laid out. You attach the report to the GitHub issue; that is what OpenRig needs to support the pedal.
+The app runs a small listen-only program from the pedal's RAM, classifies external pull-ups, weak vs strong pull-downs, passive pin couplings, and open-drain I2C devices (codecs/EEPROMs), decodes 8N1 UART/MIDI bursts, guides you through pressing each footswitch and turning each knob, and saves a report of where every control is wired and how the flash and SDRAM (via DCD `SEMC_BR0`) are laid out. You attach the report to the GitHub issue; that is what OpenRig needs to support the pedal.
 
 ## Safe by design
 
@@ -17,7 +17,7 @@ The app runs a small listen-only program from the pedal's RAM, classifies extern
    - **Windows:** `OpenRig-Pedal-Probe-vX.Y.Z.exe`
    - **macOS (Apple Silicon & Intel, macOS 11+):** `OpenRig-Pedal-Probe-vX.Y.Z-macOS.dmg` *(first launch needs System Settings > Privacy & Security > Open Anyway since test builds are ad-hoc signed)*
    - **Linux (`x86_64`):** `OpenRig-Pedal-Probe-vX.Y.Z-linux-x86_64.tar.gz` *(includes `99-openrig-pedal-probe.rules` for non-root `/dev/hidraw*` access)*
-   - **Android (arm64, Android 8+ over USB OTG):** `OpenRig-Pedal-Probe-vX.Y.Z-android.N.apk` *(tap OK / Always on Android's USB permission dialog when the pedal enters boot mode)*
+   - **Android (arm64, Android 8+ over USB OTG):** `OpenRig-Pedal-Probe-vX.Y.Z.apk` *(tap OK / Always on Android's USB permission dialog when the pedal enters boot mode)*
 2. Put the pedal in boot mode as the app shows (TONEX Pedal: hold footswitch B while plugging in power; TONEX One+: hold the stomp switch while plugging in USB-C; TONEX Plug: power off, hold Volume+ + Preset Up + Power, then plug in USB-C).
 3. Follow the steps (or save the USB discovery report straight from Step 1 if a non-RT106x chip or IK DFU device is detected). A full run takes about five minutes.
 4. Save the report and attach both files (`.md` and `.json`) to issue #32 (or a new issue for TONEX One+ / TONEX Plug).

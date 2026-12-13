@@ -143,12 +143,12 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                         "For safety, the probe will not run on a different chip family. Save the report below and share this USB ID on GitHub so we can add support for it.",
                     ),
                     UsbHintKind::IkMultimedia => (
-                        format!("Found an IK Multimedia USB device ({}) — not the NXP ROM boot loader.", hint.summary()),
-                        "It looks like the device booted into normal firmware or IK's software DFU mode. If you want to test whether raw NXP boot mode exists, try the alternate button step above — or save this USB ID report right now and share it on GitHub.",
+                        format!("Found an IK Multimedia USB device ({}) - not the NXP ROM boot loader.", hint.summary()),
+                        "It looks like the device booted into normal firmware or IK's software DFU mode. If you want to test whether raw NXP boot mode exists, try the alternate button step above, or save this USB ID report right now and share it on GitHub.",
                     ),
                     UsbHintKind::OtherBootloader => (
                         format!("Found a non-NXP bootloader ({}).", hint.summary()),
-                        "This device appears to use a different microcontroller family rather than NXP i.MX RT106x. Save the report below and share it on GitHub — knowing the exact chip family is the first step.",
+                        "This device appears to use a different microcontroller family rather than NXP i.MX RT106x. Save the report below and share it on GitHub; knowing the exact chip family is the first step.",
                     ),
                 };
                 line(ui, "●", theme::WARN, &headline);
@@ -191,7 +191,7 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                 }
             }
             Some(h) => {
-                line(ui, "✗", theme::ERR, &format!("Secure boot is closed (status {h:08X}): the pedal only runs software signed by its maker, so the probe can't run. Please share this on {} — it matters.", app.session.profile.issue_label));
+                line(ui, "✗", theme::ERR, &format!("Secure boot is closed (status {h:08X}): the pedal only runs software signed by its maker, so the probe can't run. Please share this on {} - it matters.", app.session.profile.issue_label));
                 ui.add_space(6.0);
                 if secondary(ui, true, "Save closed-boot report") {
                     app.open(Step::Report);
@@ -201,7 +201,7 @@ fn connect(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     let msg = if crate::sdp::waiting_for_permission() {
-                        "Waiting for Android USB permission — tap OK (and Always to avoid re-asking)"
+                        "Waiting for Android USB permission: tap OK (and Always to avoid re-asking)"
                     } else {
                         "Checking secure boot and chip ID"
                     };
@@ -234,17 +234,35 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
             let rest_adcs = base.rest_adcs().len();
             line(ui, "✓", theme::OK, &format!("Recorded {hi} pins resting high, {lo} resting low, and {rest_adcs} resting ADC inputs."));
             if let Some(pm) = &app.session.pull_map {
+                let pd_detail = if !pm.weak_pull_down.is_empty() || !pm.strong_pull_down.is_empty() {
+                    format!("{} weak / {} strong pull-downs", pm.weak_pull_down.len(), pm.strong_pull_down.len())
+                } else {
+                    format!("{} external pull-downs", pm.ext_pull_down.len())
+                };
                 line(
                     ui,
                     "✓",
                     theme::OK,
                     &format!(
-                        "Pad bias scan: {} external pull-ups, {} external pull-downs, {} floating.",
+                        "Pad bias scan: {} external pull-ups, {pd_detail}, {} floating.",
                         pm.ext_pull_up.len(),
-                        pm.ext_pull_down.len(),
                         pm.floating_count
                     ),
                 );
+            }
+            if !app.session.net_couplings.is_empty() {
+                line(
+                    ui,
+                    "✓",
+                    theme::OK,
+                    &format!(
+                        "Input-only net scan found {}:",
+                        plural(app.session.net_couplings.len(), "coupled / reactive pair")
+                    ),
+                );
+                for nc in &app.session.net_couplings {
+                    ui.label(RichText::new(format!("    {}", nc.describe())).size(11.5).color(theme::MUTED).monospace());
+                }
             }
             if !app.session.i2c_buses.is_empty() {
                 let acked: Vec<_> = app.session.i2c_buses.iter().filter(|b| !b.addrs.is_empty()).collect();
@@ -423,7 +441,14 @@ fn controls(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
     let rep_checks = app.session.reported_checks();
     if !rep_checks.is_empty() {
         ui.add_space(12.0);
-        widgets::section(ui, "Reported in issue #32");
+        let section_title = if app.session.profile.hardware_title.contains("issue #32") {
+            "Reported in issue #32"
+        } else if app.session.profile.hardware_title.contains("issue #36") {
+            "Confirmed in issue #36"
+        } else {
+            "Reported controls"
+        };
+        widgets::section(ui, section_title);
         for (name, c) in rep_checks {
             let (mark, col, txt) = match c {
                 Check::Found => ("✓", theme::OK, "confirmed where reported"),
@@ -615,6 +640,9 @@ pub fn found_so_far(app: &mut ProbeApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         widgets::section(ui, "At rest");
         ui.label(RichText::new(if q.pins.is_empty() { "nothing moves on its own".to_string() } else { format!("{} moving on its own", plural(q.pins.len(), "pin")) }).size(12.5));
+        if !s.net_couplings.is_empty() {
+            ui.label(RichText::new(format!("{} coupled / reactive", plural(s.net_couplings.len(), "pin pair"))).size(11.5).color(theme::MUTED));
+        }
     }
     if let Some(f) = &s.flash {
         ui.add_space(6.0);

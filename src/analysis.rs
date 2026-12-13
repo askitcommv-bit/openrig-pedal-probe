@@ -94,23 +94,34 @@ impl RestAdc {
     }
 }
 
-/// Pad pull-up / pull-down classification (pure input mode: 100k internal PD vs 47k internal PU).
+/// Pad pull-up / pull-down classification (pure input mode: 100k PD, 47k PU, and 22k PU).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PullMap {
     /// Pads that stay HIGH even against 100k internal pull-down (real external pull-up resistor).
     pub ext_pull_up: Vec<String>,
-    /// Pads that stay LOW even against 47k internal pull-up (external pull-down or driven LOW).
+    /// Pads that stay LOW even against 47k internal pull-up (all external pull-downs / driven LOW).
     pub ext_pull_down: Vec<String>,
+    /// Subset of `ext_pull_down` that flips HIGH against 22k internal pull-up (weak ~22k-68k external pull-down; prime EN/RESET/strap candidates).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weak_pull_down: Vec<String>,
+    /// Subset of `ext_pull_down` that stays LOW even against 22k internal pull-up (<=10k pull-down or actively driven LOW).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strong_pull_down: Vec<String>,
     pub floating_count: u32,
     pub pull_hi: [u32; 4],
     pub pull_lo: [u32; 4],
+    #[serde(default)]
+    pub pull_lo_22k: [u32; 4],
 }
 
 impl PullMap {
     pub fn from_res(res: &Res, watch: [u32; 4]) -> PullMap {
         let mut ext_pull_up = Vec::new();
         let mut ext_pull_down = Vec::new();
+        let mut weak_pull_down = Vec::new();
+        let mut strong_pull_down = Vec::new();
         let mut floating_count = 0u32;
+        let has_22k = res.fw_version >= 0x0000_0202 || res.pull_lo_22k.iter().any(|&w| w != 0);
         for p in 0..4usize {
             let m = watch[p];
             for b in 0..32usize {
@@ -126,6 +137,13 @@ impl PullMap {
                 if hi && !lo {
                     ext_pull_up.push(label);
                 } else if lo && !hi {
+                    if has_22k {
+                        if res.pull_lo_22k[p] & (1u32 << b) != 0 {
+                            strong_pull_down.push(label.clone());
+                        } else {
+                            weak_pull_down.push(label.clone());
+                        }
+                    }
                     ext_pull_down.push(label);
                 } else {
                     floating_count += 1;
@@ -135,9 +153,77 @@ impl PullMap {
         PullMap {
             ext_pull_up,
             ext_pull_down,
+            weak_pull_down,
+            strong_pull_down,
             floating_count,
             pull_hi: res.pull_hi,
             pull_lo: res.pull_lo,
+            pull_lo_22k: res.pull_lo_22k,
+        }
+    }
+}
+
+/// Input-only passive net-coupling or weak pull-up cross-reaction discovered during Quiet listen.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NetCoupling {
+    pub pin_a: usize,
+    pub pad_a: String,
+    pub gpio_a: String,
+    pub pin_b: usize,
+    pub pad_b: String,
+    pub gpio_b: String,
+    /// 1 = floating pads passively coupled, 2 = weak pull-down pad nudged `b`
+    pub kind: u8,
+    /// True if `pin_b` went HIGH (else went LOW).
+    pub rose_high: bool,
+}
+
+impl NetCoupling {
+    pub fn from_res(res: &Res) -> Vec<NetCoupling> {
+        res.pairs
+            .iter()
+            .filter_map(|p| {
+                let a = p.a as usize;
+                let b = p.b as usize;
+                if a >= PINS || b >= PINS {
+                    return None;
+                }
+                let (pa, ba) = pads::split(a);
+                let (pb, bb) = pads::split(b);
+                let pad_a = pads::pad_name(pa, ba)?;
+                let pad_b = pads::pad_name(pb, bb)?;
+                Some(NetCoupling {
+                    pin_a: a,
+                    pad_a,
+                    gpio_a: pads::gpio_name(pa, ba),
+                    pin_b: b,
+                    pad_b,
+                    gpio_b: pads::gpio_name(pb, bb),
+                    kind: p.kind,
+                    rose_high: p.flags & 1 != 0,
+                })
+            })
+            .collect()
+    }
+
+    pub fn describe(&self) -> String {
+        match self.kind {
+            1 => format!(
+                "{} ({}) <-> {} ({}): passively coupled floating net",
+                self.pad_a, self.gpio_a, self.pad_b, self.gpio_b
+            ),
+            2 => format!(
+                "22k PU on {} ({}) -> {} ({}) went {}",
+                self.pad_a,
+                self.gpio_a,
+                self.pad_b,
+                self.gpio_b,
+                if self.rose_high { "HIGH" } else { "LOW" }
+            ),
+            _ => format!(
+                "{} ({}) -> {} ({}) (kind {})",
+                self.pad_a, self.gpio_a, self.pad_b, self.gpio_b, self.kind
+            ),
         }
     }
 }
@@ -221,6 +307,25 @@ impl I2cBusFinding {
     }
 }
 
+/// Detects a read-pointer auto-increment wrap across two back-to-back raw I2C reads
+/// (e.g. AK4619VN's 21-register map where `pre[0..11] == post[5..16]`).
+pub fn is_cyclic_i2c_shift(pre: &[u8], post: &[u8]) -> bool {
+    let n = pre.len();
+    if n < 12 || post.len() != n || pre == post {
+        return false;
+    }
+    if pre.iter().all(|&b| b == pre[0]) {
+        return false;
+    }
+    for shift in 1..=(n - 8) {
+        let len = n - shift;
+        if pre[..len] == post[shift..] || post[..len] == pre[shift..] {
+            return true;
+        }
+    }
+    false
+}
+
 /// Strictly read-only 16-byte raw I2C snapshot taken before and after a listen window.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct I2cPeekFinding {
@@ -230,6 +335,8 @@ pub struct I2cPeekFinding {
     pub pre_ok: bool,
     pub post_ok: bool,
     pub changed: bool,
+    #[serde(default)]
+    pub auto_inc: bool,
     pub pre: Vec<u8>,
     pub post: Vec<u8>,
 }
@@ -244,13 +351,16 @@ impl I2cPeekFinding {
             .iter()
             .filter_map(|pk| {
                 let &(bus, pins) = I2C_BUS_META.get(pk.bus as usize)?;
+                let changed = pk.flags & 4 != 0;
+                let auto_inc = changed && is_cyclic_i2c_shift(&pk.pre, &pk.post);
                 Some(I2cPeekFinding {
                     bus: bus.to_string(),
                     pins: pins.to_string(),
                     addr: pk.addr,
                     pre_ok: pk.flags & 1 != 0,
                     post_ok: pk.flags & 2 != 0,
-                    changed: pk.flags & 4 != 0,
+                    changed,
+                    auto_inc,
                     pre: pk.pre.to_vec(),
                     post: pk.post.to_vec(),
                 })
@@ -265,7 +375,9 @@ impl I2cPeekFinding {
         } else {
             format!("{} 0x{:02X} ({hint})", self.bus, self.addr)
         };
-        if self.changed {
+        if self.auto_inc {
+            format!("{label}: raw read [{}] (auto-incrementing register pointer)", hex_bytes(&self.pre))
+        } else if self.changed {
             format!(
                 "{label}: CHANGED [{}] -> [{}]",
                 hex_bytes(&self.pre),
@@ -310,7 +422,7 @@ pub fn classify(edges: u32, min_gap_s: Option<f64>, window_s: f64) -> PinKind {
         }
         return PinKind::Fast { hz: rate / 2.0 };
     }
-    if edges >= 8 {
+    if edges >= 6 {
         if let Some(baud) = match_baud(min_gap_s) {
             return PinKind::SerialBurst { baud };
         }
@@ -380,6 +492,191 @@ impl AdcHit {
     }
 }
 
+/// Decoded 8N1 UART frames recovered from a pin's edge timeline.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UartDecode {
+    pub baud: u32,
+    pub inverted: bool,
+    pub bytes: Vec<u8>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+impl UartDecode {
+    pub fn describe(&self) -> String {
+        let inv = if self.inverted { ", inverted" } else { "" };
+        let hex = hex_bytes(&self.bytes);
+        let count = if self.bytes.len() == 1 { "1 byte".to_string() } else { format!("{} bytes", self.bytes.len()) };
+        if self.summary.is_empty() {
+            format!("UART {} 8N1 ({count}{inv}): {hex}", self.baud)
+        } else {
+            format!("UART {} 8N1 ({count}{inv}): {hex} [{}]", self.baud, self.summary)
+        }
+    }
+}
+
+/// Decoded UART payload attached to a specific pin in an `Activity`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PinUart {
+    pub pin: usize,
+    pub pad: String,
+    pub gpio: String,
+    pub decode: UartDecode,
+}
+
+impl PinUart {
+    pub fn describe(&self) -> String {
+        format!("{} ({}): {}", self.pad, self.gpio, self.decode.describe())
+    }
+}
+
+fn timeline_level_at(timeline: &[(f64, bool)], init_high: bool, t_ms: f64) -> bool {
+    let idx = timeline.partition_point(|&(ts, _)| ts <= t_ms);
+    if idx == 0 { init_high } else { timeline[idx - 1].1 }
+}
+
+fn try_decode_uart_8n1(timeline: &[(f64, bool)], baud: u32, inverted: bool) -> Option<(Vec<u8>, usize, usize)> {
+    if timeline.len() < 2 || baud == 0 {
+        return None;
+    }
+    let bit_ms = 1000.0 / baud as f64;
+    let init_high = !timeline[0].1;
+    let idle = !inverted;
+    let mut bytes = Vec::new();
+    let mut valid = 0usize;
+    let mut bad = 0usize;
+    let mut cursor = -1.0f64;
+    for &(t, lvl) in timeline {
+        if t < cursor || lvl == idle {
+            continue;
+        }
+        // Reject glitches narrower than half a bit.
+        if timeline_level_at(timeline, init_high, t + 0.5 * bit_ms) == idle {
+            continue;
+        }
+        let mut byte = 0u8;
+        for bit in 0..8usize {
+            let mut s = timeline_level_at(timeline, init_high, t + (1.5 + bit as f64) * bit_ms);
+            if inverted {
+                s = !s;
+            }
+            if s {
+                byte |= 1 << bit;
+            }
+        }
+        let stop = timeline_level_at(timeline, init_high, t + 9.5 * bit_ms);
+        if stop == idle {
+            valid += 1;
+            if bytes.len() < 32 {
+                bytes.push(byte);
+            }
+            cursor = t + 9.2 * bit_ms;
+        } else {
+            bad += 1;
+            cursor = t + bit_ms;
+        }
+    }
+    if valid > 0 && bad * 4 <= valid {
+        Some((bytes, valid, bad))
+    } else {
+        None
+    }
+}
+
+fn summarize_midi(bytes: &[u8]) -> Option<String> {
+    let mut msgs = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() && msgs.len() < 3 {
+        let st = bytes[i];
+        if st < 0x80 {
+            i += 1;
+            continue;
+        }
+        let hi = st & 0xF0;
+        let ch = (st & 0x0F) + 1;
+        match hi {
+            0x80 if i + 2 < bytes.len() && bytes[i + 1] < 0x80 && bytes[i + 2] < 0x80 => {
+                msgs.push(format!("Note Off ch{ch} note={}", bytes[i + 1]));
+                i += 3;
+            }
+            0x90 if i + 2 < bytes.len() && bytes[i + 1] < 0x80 && bytes[i + 2] < 0x80 => {
+                if bytes[i + 2] == 0 {
+                    msgs.push(format!("Note Off ch{ch} note={}", bytes[i + 1]));
+                } else {
+                    msgs.push(format!("Note On ch{ch} note={} vel={}", bytes[i + 1], bytes[i + 2]));
+                }
+                i += 3;
+            }
+            0xB0 if i + 2 < bytes.len() && bytes[i + 1] < 0x80 && bytes[i + 2] < 0x80 => {
+                msgs.push(format!("CC ch{ch} #{}={}", bytes[i + 1], bytes[i + 2]));
+                i += 3;
+            }
+            0xC0 if i + 1 < bytes.len() && bytes[i + 1] < 0x80 => {
+                msgs.push(format!("PC ch{ch} #{}", bytes[i + 1]));
+                i += 2;
+            }
+            0xF0 => {
+                if st == 0xF8 {
+                    msgs.push("Clock".into());
+                } else if st == 0xFE {
+                    msgs.push("Active Sensing".into());
+                } else if st == 0xF0 {
+                    msgs.push("SysEx".into());
+                    break;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    (!msgs.is_empty()).then(|| format!("MIDI: {}", msgs.join(", ")))
+}
+
+fn summarize_ascii(bytes: &[u8]) -> Option<String> {
+    let printable = bytes
+        .iter()
+        .filter(|&&b| (0x20..=0x7E).contains(&b) || matches!(b, b'\r' | b'\n' | b'\t'))
+        .count();
+    if printable < 3 || printable * 4 < bytes.len() * 3 {
+        return None;
+    }
+    let mut s = String::new();
+    for &b in bytes {
+        match b {
+            b'\r' => s.push_str("\\r"),
+            b'\n' => s.push_str("\\n"),
+            b'\t' => s.push_str("\\t"),
+            0x20..=0x7E => s.push(b as char),
+            _ => s.push('.'),
+        }
+    }
+    Some(format!("ASCII: \"{s}\""))
+}
+
+/// Decodes 8N1 UART bytes from a pin edge timeline, trying normal (idle HIGH) and inverted polarities.
+pub fn decode_uart_8n1(timeline: &[(f64, bool)], baud: u32) -> Option<UartDecode> {
+    let norm = try_decode_uart_8n1(timeline, baud, false);
+    let inv = try_decode_uart_8n1(timeline, baud, true);
+    let (bytes, inverted) = match (norm, inv) {
+        (Some((nb, nv, nbad)), Some((ib, iv, ibad))) => {
+            if nv > iv || (nv == iv && nbad <= ibad) {
+                (nb, false)
+            } else {
+                (ib, true)
+            }
+        }
+        (Some((nb, _, _)), None) => (nb, false),
+        (None, Some((ib, _, _))) => (ib, true),
+        (None, None) => return None,
+    };
+    let summary = if baud == 31_250 {
+        summarize_midi(&bytes).or_else(|| summarize_ascii(&bytes)).unwrap_or_default()
+    } else {
+        summarize_ascii(&bytes).or_else(|| summarize_midi(&bytes)).unwrap_or_default()
+    };
+    Some(UartDecode { baud, inverted, bytes, summary })
+}
+
 /// What changed in one step, compared with the baseline.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Activity {
@@ -388,6 +685,9 @@ pub struct Activity {
     /// Non-EEPROM I2C devices whose read-only raw bytes changed across the listen window.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub i2c_changes: Vec<I2cPeekFinding>,
+    /// Decoded 8N1 UART frames for any serial / serial-burst pin captured in this step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uart: Vec<PinUart>,
     /// Pins that were already busy at rest and moved again (not reported).
     pub busy_moved: u32,
 }
@@ -416,7 +716,32 @@ impl Activity {
         for pk in &self.i2c_changes {
             out.push(format!("I2C {}", pk.describe()));
         }
+        for u in &self.uart {
+            out.push(u.describe());
+        }
         out
+    }
+
+    /// Runs the 8N1 soft-decoder on any serial / serial-burst pin using its captured edge timeline.
+    pub fn attach_uart(&mut self, timelines: &[(usize, Vec<(f64, bool)>)]) {
+        self.uart.clear();
+        for p in &self.pins {
+            let baud = match p.kind {
+                PinKind::SerialBurst { baud } | PinKind::Serial { baud } => baud,
+                _ => continue,
+            };
+            let Some((_, tl)) = timelines.iter().find(|(pin, _)| *pin == p.pin) else {
+                continue;
+            };
+            if let Some(decode) = decode_uart_8n1(tl, baud) {
+                self.uart.push(PinUart {
+                    pin: p.pin,
+                    pad: p.pad.clone(),
+                    gpio: p.gpio.clone(),
+                    decode,
+                });
+            }
+        }
     }
 
     pub fn diff(res: &Res, base: &Baseline) -> Activity {
@@ -477,7 +802,7 @@ impl Activity {
         });
         act.i2c_changes = I2cPeekFinding::from_res(res)
             .into_iter()
-            .filter(|pk| pk.changed)
+            .filter(|pk| pk.changed && !pk.auto_inc)
             .collect();
         act
     }
@@ -550,6 +875,8 @@ pub(crate) mod tests {
             fl_dcd_len: 0,
             fl_sdram_br0: 0,
             i2c_peeks: Vec::new(),
+            pull_lo_22k: [0; 4],
+            pairs: Vec::new(),
         }
     }
 
@@ -673,5 +1000,88 @@ pub(crate) mod tests {
         assert_eq!(act.i2c_changes.len(), 1);
         assert!(act.lines()[0].contains("LPI2C3 0x2C"));
         assert!(act.lines()[0].contains("CHANGED"));
+    }
+
+    #[test]
+    fn cyclic_i2c_auto_increment_is_suppressed_from_changes() {
+        // Exact AK4619VN 16-byte snapshots from TONEX One+ v0.1.7 report (21-register wraparound).
+        let pre = [0x0C, 0x0C, 0x00, 0x22, 0x22, 0x30, 0x30, 0x30, 0x30, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x18];
+        let post = [0x18, 0x04, 0x05, 0x0A, 0x00, 0x0C, 0x0C, 0x00, 0x22, 0x22, 0x30, 0x30, 0x30, 0x30, 0x00, 0x00];
+        assert!(is_cyclic_i2c_shift(&pre, &post));
+        assert!(!is_cyclic_i2c_shift(&[0x80; 16], &[0x42; 16]));
+
+        let mut r = quiet_res();
+        r.i2c_peeks.push(crate::abi::I2cPeek { bus: 2, addr: 0x10, flags: 0b111, pre, post });
+        let peeks = I2cPeekFinding::from_res(&r);
+        assert!(peeks[0].auto_inc);
+        assert!(peeks[0].describe().contains("auto-incrementing"));
+
+        let base = Baseline::from_res(&quiet_res(), crate::pads::WATCH_ALL);
+        let act = Activity::diff(&r, &base);
+        assert!(act.i2c_changes.is_empty(), "auto-increment wrap should not spam controls");
+    }
+
+    #[test]
+    fn uart_8n1_decodes_midi_ascii_and_inverted_timelines() {
+        fn synth_uart(bytes: &[u8], baud: u32, inverted: bool) -> Vec<(f64, bool)> {
+            let bit_ms = 1000.0 / baud as f64;
+            let idle = !inverted;
+            let mut cur = idle;
+            let mut t = 10.0;
+            let mut tl = Vec::new();
+            let mut emit = |ts: f64, lvl: bool| {
+                if lvl != cur {
+                    tl.push((ts, lvl));
+                    cur = lvl;
+                }
+            };
+            for &b in bytes {
+                emit(t, !idle); // start bit
+                t += bit_ms;
+                for i in 0..8 {
+                    let bit = (b >> i) & 1 != 0;
+                    emit(t, if inverted { !bit } else { bit });
+                    t += bit_ms;
+                }
+                emit(t, idle); // stop bit
+                t += bit_ms * 1.5;
+            }
+            tl
+        }
+
+        let midi_tl = synth_uart(&[0x90, 0x3C, 0x64], 31_250, false);
+        let dec = decode_uart_8n1(&midi_tl, 31_250).unwrap();
+        assert!(!dec.inverted);
+        assert_eq!(dec.bytes, vec![0x90, 0x3C, 0x64]);
+        assert!(dec.summary.contains("Note On ch1 note=60 vel=100"), "{}", dec.summary);
+
+        let inv_tl = synth_uart(&[0xB0, 0x07, 0x7F], 31_250, true);
+        let dec_inv = decode_uart_8n1(&inv_tl, 31_250).unwrap();
+        assert!(dec_inv.inverted);
+        assert_eq!(dec_inv.bytes, vec![0xB0, 0x07, 0x7F]);
+        assert!(dec_inv.summary.contains("CC ch1 #7=127"), "{}", dec_inv.summary);
+
+        let ascii_tl = synth_uart(b"OK\r\n", 115_200, false);
+        let dec_ascii = decode_uart_8n1(&ascii_tl, 115_200).unwrap();
+        assert_eq!(dec_ascii.bytes, b"OK\r\n");
+        assert!(dec_ascii.summary.contains("ASCII: \"OK\\r\\n\""), "{}", dec_ascii.summary);
+    }
+
+    #[test]
+    fn pull_down_strength_split_and_net_couplings_decode() {
+        let mut r = quiet_res();
+        r.fw_version = crate::abi::FW_VERSION;
+        r.pull_lo[0] = (1 << 4) | (1 << 8); // AD_B0_04 (strong), AD_B0_08 (weak)
+        r.pull_lo_22k[0] = 1 << 4;
+        let pm = PullMap::from_res(&r, crate::pads::WATCH_ALL);
+        assert_eq!(pm.strong_pull_down, vec!["GPIO_AD_B0_04 (GPIO1_IO04)".to_string()]);
+        assert_eq!(pm.weak_pull_down, vec!["GPIO_AD_B0_08 (GPIO1_IO08)".to_string()]);
+
+        r.pairs.push(crate::abi::PinPair { a: 5, b: 32 + 15, kind: 1, flags: 1 });
+        r.pairs.push(crate::abi::PinPair { a: 32 + 28, b: 64 + 17, kind: 2, flags: 1 });
+        let nc = NetCoupling::from_res(&r);
+        assert_eq!(nc.len(), 2);
+        assert!(nc[0].describe().contains("GPIO_AD_B0_05 (GPIO1_IO05) <-> GPIO_B0_15 (GPIO2_IO15)"));
+        assert!(nc[1].describe().contains("22k PU on GPIO_B1_12 (GPIO2_IO28) -> GPIO_SD_B0_05 (GPIO3_IO17) went HIGH"));
     }
 }
