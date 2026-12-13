@@ -306,13 +306,13 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
         });
         ui.add_space(10.0);
         panel(ui, theme::PANEL, |ui| {
-            ui.label(RichText::new("Optional: Rail / Reset Finder (for silent front-panel MCUs)").size(13.5).strong().color(theme::CYAN));
-            muted(ui, "Safely tests unknown pull-down pins one by one at minimum drive strength (DSE=1, aborts in 20 us on contention) and scans all pulled-high pin pairs for extra I2C buses. Watch if the pedal's screen or LEDs flash during the ~5 s scan!");
+            ui.label(RichText::new("Optional: Rail & Active-LOW Reset Finder (for companion MCUs)").size(13.5).strong().color(theme::CYAN));
+            muted(ui, "Safely tests pull-downs HIGH (250 ms) AND non-I2C pull-ups LOW (20 ms reset pulse + 500 ms boot-burst capture & UART decode) at minimum drive strength (DSE=1, aborts in 20 us on contention), plus all-pairs open-drain I2C. Watch if the screen or LEDs flash!");
             ui.add_space(6.0);
             let rail_label = if app.session.rail_findings.is_empty() {
-                "Run Rail / Reset Finder (~5 s)"
+                "Run Rail & Reset Finder (~10 s)"
             } else {
-                "Run Rail / Reset Finder again"
+                "Run Rail & Reset Finder again"
             };
             if secondary(ui, !busy, rail_label) {
                 app.start_rail_finder();
@@ -333,7 +333,7 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                     "✓",
                     theme::OK,
                     &format!(
-                        "Tested {} pull-down candidates: {} reacted, {} hard-LOW/contention (aborted 20 us).",
+                        "Tested {} candidates: {} reacted, {} driven/contention (aborted 20 us).",
                         app.session.rail_findings.len(),
                         reacted,
                         contention

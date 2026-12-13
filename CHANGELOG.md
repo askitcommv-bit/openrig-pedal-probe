@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.1 (2026-12-13)
+
+- **Active-LOW Reset Finder + 500 ms post-reset boot-burst capture & UART decode (ABI v6, fw `0.3.1`):** Phase 2 of the opt-in Rail & Reset Finder now also tests externally pulled-HIGH non-I2C pins by pulling each one LOW at minimum drive strength (`DSE = 1`) with a 20 us `SION` contention abort (flagging actively driven HIGH companion-MCU outputs like TONEX Pedal `GPIO_B0_07` as `hard-HIGH / driven output`). For resistor pull-ups (`RESET_B` candidates), it holds LOW for 20 ms to catch any companion-MCU pins that tri-state/flip during hardware reset, then releases HIGH and monitors all pins for 500 ms with full edge logging and automatic 8N1 UART decoding to catch any boot/handshake packet (for TONEX Pedal `MIMXRT1011` and TONEX One+ Bluetooth `B0_07`/`EMC_41`).
+- **Fixed both `v0.2.0` `MODE_RAIL` scan artifacts (`#32`):** Refreshes pre-candidate pin levels right before each candidate (eliminating repeated `FELL: SD_B1_04, SD_B1_05, EMC_*` lines) and skips any `LPI2C` bus containing the active candidate pin (eliminating false `NEW I2C LPI2C1 0x08` on `GPIO_AD_B1_01`).
+- **Expanded `PROBE_MAX_RAILS` (`24 -> 40`):** Ensures both pull-down and pulled-HIGH phases test every candidate without truncation, and added Footswitch B (`AD_B1_05`), MIDI In (`SD_B0_05`), output mute (`AD_B0_03`), and ALT Blue LED (`AD_B1_03`) to profile `rail_skip` masks.
+
 ## v0.2.0 (2026-12-13)
 
 - **Opt-in contention-guarded Rail / Reset Finder (`MODE_RAIL`, ABI v5, fw `0.3.0`):** Added an explicit opt-in button on Step 2 (Quiet listen) designed to find which `RT1061` pin powers or releases `RESET` on silent companion MCUs like full-size TONEX Pedal's front-panel `MIMXRT1011` (`125-204-1-04`).

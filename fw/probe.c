@@ -854,9 +854,10 @@ static void scan_extra_i2c_pairs(const uint32_t phi[4], uint32_t cpu_hz, volatil
     }
 }
 
-/* Quick open-drain check on standard I2C_CANDIDATES for any address not in `base_ack`. */
+/* Quick open-drain check on standard I2C_CANDIDATES for any address not in `base_ack`.
+ * Skips any bus that includes `skip_pin` so a candidate pin never false-triggers its own LPI2C bus. */
 static void scan_i2c_new_acks(uint32_t cpu_hz, const uint32_t base_ack[PROBE_I2C_BUSES][4],
-                              uint8_t *out_bus, uint8_t *out_addr, uint8_t *out_cnt) {
+                              uint8_t skip_pin, uint8_t *out_bus, uint8_t *out_addr, uint8_t *out_cnt) {
     *out_bus = 0xFFu;
     *out_addr = 0u;
     *out_cnt = 0u;
@@ -866,6 +867,9 @@ static void scan_i2c_new_acks(uint32_t cpu_hz, const uint32_t base_ack[PROBE_I2C
 
     for (uint32_t i = 0; i < PROBE_I2C_BUSES; i++) {
         const i2c_pair_t *bus = &I2C_CANDIDATES[i];
+        uint8_t scl_idx = (uint8_t)(bus->scl_port * 32u + bus->scl_bit);
+        uint8_t sda_idx = (uint8_t)(bus->sda_port * 32u + bus->sda_bit);
+        if (scl_idx == skip_pin || sda_idx == skip_pin) continue;
         uint32_t scl_mux = pad_mux(bus->scl_port, bus->scl_bit);
         uint32_t sda_mux = pad_mux(bus->sda_port, bus->sda_bit);
         if (!scl_mux || !sda_mux) continue;
@@ -952,18 +956,21 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
     /* Open-drain all-pairs I2C scan on non-standard pulled-HIGH pins. */
     scan_extra_i2c_pairs(phi, r->cpu_hz, r);
 
-    /* Baseline levels and ADCs (after 3 ms settle). */
+    /* Baseline ADCs (after 3 ms settle). */
     delay_cycles(r->cpu_hz / 333u);
-    uint32_t base_psr[4];
-    for (uint32_t p = 0; p < 4u; p++) base_psr[p] = FGPIO_PSR(p) & m[p];
     uint16_t base_adc[PROBE_ADC_CH];
     for (uint32_t c = 0; c < PROBE_ADC_CH; c++) {
         base_adc[c] = (adc_mask & (1u << c)) ? adc_sample_avg(c) : 0u;
     }
 
-    uint32_t hold_cycles = (r->cpu_hz / 1000u) * 250u; /* 250 ms wake window */
+    uint32_t hold_hi_cycles = (r->cpu_hz / 1000u) * 250u;   /* 250 ms rail-enable wake window */
+    uint32_t reset_lo_cycles = (r->cpu_hz / 1000u) * 20u;   /* 20 ms active-LOW reset pulse */
+    uint32_t boot_listen_cycles = (r->cpu_hz / 1000u) * 500u; /* 500 ms post-reset boot monitor */
     uint32_t n_rails = 0u;
+    uint32_t n_log = 0u;
+    int captured_burst_log = 0;
 
+    /* Phase 1: Pull-down candidates driven HIGH at DSE=1 (20 us contention check -> 250 ms wake window). */
     for (uint32_t p = 0; p < 4u && n_rails < PROBE_MAX_RAILS; p++) {
         uint32_t cand = plo[p] & allow[p];
         for (uint32_t b = 0; b < 32u && n_rails < PROBE_MAX_RAILS; b++) {
@@ -974,6 +981,10 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
             uint32_t idx = p * 32u + b;
             uint32_t saved_mux = REG32(mux);
             uint32_t saved_pad = REG32(PAD_OF(mux));
+
+            /* Refresh pre-candidate pin levels so floating I2C pads discharged earlier never false-trigger FELL. */
+            uint32_t pre_psr[4];
+            for (uint32_t q = 0; q < 4u; q++) pre_psr[q] = FGPIO_PSR(q) & m[q];
 
             volatile probe_rail_t *pr = &r->rails[n_rails++];
             pr->pin = (uint8_t)idx;
@@ -1021,7 +1032,7 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
             for (uint32_t q = 0; q < 4u; q++) prev[q] = FGPIO_PSR(q) & om[q];
             uint32_t t0 = DWT_CYCCNT;
             for (uint32_t i = 0; i < PROBE_PINS; i++) g_last[i] = t0;
-            while ((uint32_t)(DWT_CYCCNT - t0) < hold_cycles) {
+            while ((uint32_t)(DWT_CYCCNT - t0) < hold_hi_cycles) {
                 uint32_t v[4];
                 v[0] = FGPIO_PSR(0) & om[0];
                 v[1] = FGPIO_PSR(1) & om[1];
@@ -1048,12 +1059,12 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
                 }
             }
 
-            /* 3) Record steady pin changes, biggest burst, biggest ADC jump, and new I2C ACKs. */
+            /* 3) Record steady pin changes vs fresh pre_psr, biggest burst, biggest ADC jump, and new I2C ACKs. */
             int reacted = 0;
             for (uint32_t q = 0; q < 4u; q++) {
                 uint32_t now_q = FGPIO_PSR(q) & om[q];
-                uint32_t rose = now_q & ~base_psr[q];
-                uint32_t fell = (~now_q) & base_psr[q];
+                uint32_t rose = now_q & ~pre_psr[q];
+                uint32_t fell = (~now_q) & pre_psr[q];
                 pr->rose[q] = rose;
                 pr->fell[q] = fell;
                 if (rose | fell) reacted = 1;
@@ -1086,7 +1097,7 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
             }
 
             uint8_t nb, na, nc;
-            scan_i2c_new_acks(r->cpu_hz, base_i2c, &nb, &na, &nc);
+            scan_i2c_new_acks(r->cpu_hz, base_i2c, (uint8_t)idx, &nb, &na, &nc);
             pr->i2c_new_bus = nb;
             pr->i2c_new_addr = na;
             pr->i2c_new_cnt = nc;
@@ -1098,6 +1109,157 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
             FGPIO_GDIR(p) &= ~bit;
             REG32(PAD_OF(mux)) = saved_pad;
             REG32(mux) = saved_mux;
+            delay_cycles((r->cpu_hz / 1000u) * 40u); /* 40 ms */
+        }
+    }
+
+    /* Phase 2: Active-LOW Reset Finder on externally pulled-HIGH non-I2C pins.
+     * Pulls each candidate LOW at DSE=1 (20 us contention check -> 20 ms reset pulse), records
+     * any companion-MCU pins that tri-state/flip while held LOW, then releases HIGH and listens
+     * for 500 ms to capture any post-reset boot/handshake UART or SPI burst! */
+    for (uint32_t p = 0; p < 4u && n_rails < PROBE_MAX_RAILS; p++) {
+        uint32_t cand = phi[p] & allow[p];
+        for (uint32_t b = 0; b < 32u && n_rails < PROBE_MAX_RAILS; b++) {
+            if (!(cand & (1u << b))) continue;
+            if (is_std_i2c_pin((uint8_t)p, (uint8_t)b)) continue; /* never jam LPI2C1..4 */
+            uint32_t mux = pad_mux(p, b);
+            if (!mux) continue;
+            uint32_t bit = 1u << b;
+            uint32_t idx = p * 32u + b;
+            uint32_t saved_mux = REG32(mux);
+            uint32_t saved_pad = REG32(PAD_OF(mux));
+
+            uint32_t pre_psr[4];
+            for (uint32_t q = 0; q < 4u; q++) pre_psr[q] = FGPIO_PSR(q) & m[q];
+
+            volatile probe_rail_t *pr = &r->rails[n_rails++];
+            pr->pin = (uint8_t)idx;
+            pr->flags = 8u; /* bit 3: active-LOW reset test */
+            pr->adc_ch = 0xFFu;
+            pr->i2c_new_bus = 0xFFu;
+            pr->i2c_new_addr = 0u;
+            pr->i2c_new_cnt = 0u;
+            pr->burst_pin = 0xFFu;
+            pr->_pad = 0u;
+            pr->adc_before = 0u;
+            pr->adc_after = 0u;
+            pr->burst_edges = 0u;
+            pr->burst_min_gap = 0xFFFFFFFFu;
+            for (uint32_t q = 0; q < 4u; q++) { pr->rose[q] = 0u; pr->fell[q] = 0u; }
+
+            /* 1) Contention check pulling LOW at DSE=1 for 20 us. */
+            REG32(mux) = MUX_GPIO_SION;
+            REG32(PAD_OF(mux)) = PAD_WEAK_OUT;
+            FGPIO_DR(p) &= ~bit;
+            FGPIO_GDIR(p) |= bit;
+            delay_cycles(r->cpu_hz / 50000u); /* 20 us */
+            int ok = (FGPIO_PSR(p) & bit) == 0u;
+
+            if (!ok) {
+                /* Actively driven HIGH (e.g. companion MCU output): abort immediately at 20 us! */
+                FGPIO_GDIR(p) &= ~bit;
+                REG32(PAD_OF(mux)) = saved_pad;
+                REG32(mux) = saved_mux;
+                pr->flags = 8u | 2u;
+                delay_cycles(r->cpu_hz / 200u); /* 5 ms */
+                continue;
+            }
+
+            /* 2) Clean LOW achieved: hold LOW for 20 ms (hardware reset pulse) and check which
+             *    OTHER pins flip/tri-state while the companion MCU is held in reset. */
+            pr->flags = 8u | 1u;
+            delay_cycles(reset_lo_cycles);
+            uint32_t om[4];
+            for (uint32_t q = 0; q < 4u; q++) om[q] = m[q];
+            om[p] &= ~bit;
+            int reacted = 0;
+            for (uint32_t q = 0; q < 4u; q++) {
+                uint32_t held_q = FGPIO_PSR(q) & om[q];
+                uint32_t rose = held_q & ~pre_psr[q];
+                uint32_t fell = (~held_q) & pre_psr[q];
+                pr->rose[q] = rose;
+                pr->fell[q] = fell;
+                if (rose | fell) reacted = 1;
+            }
+
+            /* 3) Release back to input (rising edge exits reset) and monitor 500 ms for boot packets! */
+            FGPIO_GDIR(p) &= ~bit;
+            REG32(PAD_OF(mux)) = saved_pad;
+            REG32(mux) = saved_mux;
+            delay_cycles(r->cpu_hz / 2000u); /* 0.5 ms rise settle */
+
+            for (uint32_t i = 0; i < PROBE_PINS; i++) {
+                g_rail_edges[i] = 0u;
+                g_rail_mgap[i] = 0xFFFFFFFFu;
+            }
+            uint32_t prev[4];
+            for (uint32_t q = 0; q < 4u; q++) prev[q] = FGPIO_PSR(q) & om[q];
+            uint32_t log_start = n_log;
+            uint32_t init_snap[4];
+            for (uint32_t q = 0; q < 4u; q++) init_snap[q] = prev[q];
+            uint32_t t0 = DWT_CYCCNT;
+            for (uint32_t i = 0; i < PROBE_PINS; i++) g_last[i] = t0;
+            while ((uint32_t)(DWT_CYCCNT - t0) < boot_listen_cycles) {
+                uint32_t v[4];
+                v[0] = FGPIO_PSR(0) & om[0];
+                v[1] = FGPIO_PSR(1) & om[1];
+                v[2] = FGPIO_PSR(2) & om[2];
+                v[3] = FGPIO_PSR(3) & om[3];
+                if ((v[0] ^ prev[0]) | (v[1] ^ prev[1]) | (v[2] ^ prev[2]) | (v[3] ^ prev[3])) {
+                    uint32_t now = DWT_CYCCNT;
+                    uint32_t el = now - t0;
+                    for (uint32_t q = 0; q < 4u; q++) {
+                        uint32_t ch = v[q] ^ prev[q];
+                        if (!ch) continue;
+                        if (!captured_burst_log && n_log < PROBE_LOG_MAX) {
+                            LOG[n_log].meta = ((el >> 4) << 2) | q;
+                            LOG[n_log].value = v[q];
+                            n_log++;
+                        }
+                        while (ch) {
+                            uint32_t qb = (uint32_t)__builtin_ctz(ch);
+                            ch &= ch - 1u;
+                            uint32_t qi = q * 32u + qb;
+                            if (g_rail_edges[qi] > 0u) {
+                                uint32_t gap = now - g_last[qi];
+                                if (gap < g_rail_mgap[qi]) g_rail_mgap[qi] = gap;
+                            }
+                            g_rail_edges[qi]++;
+                            g_last[qi] = now;
+                        }
+                        prev[q] = v[q];
+                    }
+                }
+            }
+
+            uint32_t best_e = 0u;
+            for (uint32_t i = 0; i < PROBE_PINS; i++) {
+                if (g_rail_edges[i] > best_e) {
+                    best_e = g_rail_edges[i];
+                    pr->burst_pin = (uint8_t)i;
+                    pr->burst_edges = best_e;
+                    pr->burst_min_gap = g_rail_mgap[i];
+                }
+            }
+            if (best_e >= 2u) {
+                reacted = 1;
+                if (!captured_burst_log && best_e >= 6u) {
+                    captured_burst_log = 1;
+                    for (uint32_t q = 0; q < 4u; q++) r->init[q] = init_snap[q];
+                    r->n_log = n_log;
+                }
+            }
+            if (!captured_burst_log) n_log = log_start; /* reclaim log if no UART burst */
+
+            /* Also note any persistent post-reset state changes or newly ACKing I2C devices. */
+            uint8_t nb, na, nc;
+            scan_i2c_new_acks(r->cpu_hz, base_i2c, (uint8_t)idx, &nb, &na, &nc);
+            pr->i2c_new_bus = nb;
+            pr->i2c_new_addr = na;
+            pr->i2c_new_cnt = nc;
+            if (nc > 0u) reacted = 1;
+
+            if (reacted) pr->flags |= 4u;
             delay_cycles((r->cpu_hz / 1000u) * 40u); /* 40 ms */
         }
     }
@@ -1330,7 +1492,7 @@ int main(void) {
         if (!wdog_set(1u, 90u)) r->status |= PROBE_ST_NO_WATCHDOG;
         flash_layout();
     } else if (mode == PROBE_MODE_RAIL) {
-        if (!wdog_set(1u, 35u)) r->status |= PROBE_ST_NO_WATCHDOG;
+        if (!wdog_set(1u, 55u)) r->status |= PROBE_ST_NO_WATCHDOG;
         uint32_t watch[4], drive[4], rmask[4];
         for (uint32_t p = 0; p < 4u; p++) {
             watch[p] = c->watch[p];

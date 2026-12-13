@@ -198,11 +198,11 @@ impl Backend for UsbBackend {
         let busy_for = if listen {
             Duration::from_millis(ctrl.window_ms as u64 + extra_ms)
         } else if rail {
-            Duration::from_secs(4)
+            Duration::from_secs(9)
         } else {
             Duration::from_secs(2)
         };
-        let give_up = busy_for + if listen { Duration::from_secs(20) } else if rail { Duration::from_secs(40) } else { Duration::from_secs(120) };
+        let give_up = busy_for + if listen { Duration::from_secs(20) } else if rail { Duration::from_secs(55) } else { Duration::from_secs(120) };
         loop {
             let t = start.elapsed();
             if t < busy_for {

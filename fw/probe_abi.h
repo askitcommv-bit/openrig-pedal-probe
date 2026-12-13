@@ -11,8 +11,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define PROBE_ABI          5u
-#define PROBE_FW_VERSION   0x00000300u /* 0.3.0 */
+#define PROBE_ABI          6u
+#define PROBE_FW_VERSION   0x00000301u /* 0.3.1 */
 
 /* Where things live. The image runs from DTCM like the ToneX One probes did; the control block,
  * results and log sit in OCRAM2 above 0x2022_0000, which the boot ROM leaves alone in SDP mode. */
@@ -51,7 +51,7 @@
 #define PROBE_I2C_PEEK_LEN  16u /* raw bytes per strictly read-only I2C snapshot */
 #define PROBE_MAX_PAIRS     32u /* max input-only coupled / triggered pin pairs recorded */
 #define PROBE_MAX_EXTRA_I2C 16u /* max non-standard open-drain all-pairs I2C hits */
-#define PROBE_MAX_RAILS     24u /* max pull-down candidates tested in MODE_RAIL */
+#define PROBE_MAX_RAILS     40u /* max pull-down + pulled-high reset candidates tested in MODE_RAIL */
 
 typedef struct {
     uint8_t scl;   /* pin index 0..127 */
@@ -63,19 +63,19 @@ _Static_assert(sizeof(probe_extra_i2c_t) == 4u, "probe_extra_i2c_t layout");
 
 typedef struct {
     uint8_t  pin;          /* candidate pin index 0..127 */
-    uint8_t  flags;        /* bit 0: ok (reached HIGH at DSE=1), bit 1: contention (aborted at 20 us), bit 2: reacted */
+    uint8_t  flags;        /* bit 0: ok, bit 1: contention (aborted 20 us), bit 2: reacted, bit 3: active_low reset pulse */
     uint8_t  adc_ch;       /* ADC channel with biggest delta (0xFF if < 200 counts) */
     uint8_t  i2c_new_bus;  /* bus index 0..7 of first newly ACKing I2C device (0xFF if none) */
     uint8_t  i2c_new_addr; /* 7-bit address of first newly ACKing I2C device */
-    uint8_t  i2c_new_cnt;  /* total newly ACKing I2C addresses while held HIGH */
-    uint8_t  burst_pin;    /* pin with most edges during 250 ms hold (0xFF if none) */
+    uint8_t  i2c_new_cnt;  /* total newly ACKing I2C addresses while held / after reset */
+    uint8_t  burst_pin;    /* pin with most edges during wake/boot window (0xFF if none) */
     uint8_t  _pad;
     uint16_t adc_before;
     uint16_t adc_after;
     uint32_t burst_edges;
     uint32_t burst_min_gap;
-    uint32_t rose[4];      /* OTHER watched pins that went LOW -> HIGH while held HIGH */
-    uint32_t fell[4];      /* OTHER watched pins that went HIGH -> LOW while held HIGH */
+    uint32_t rose[4];      /* OTHER watched pins that went LOW -> HIGH while candidate held */
+    uint32_t fell[4];      /* OTHER watched pins that went HIGH -> LOW while candidate held */
 } probe_rail_t;
 _Static_assert(sizeof(probe_rail_t) == 52u, "probe_rail_t layout");
 
@@ -185,7 +185,7 @@ _Static_assert(offsetof(probe_res_t, i2c_peek_count) == 2780u, "probe_res_t.i2c_
 _Static_assert(offsetof(probe_res_t, pull_lo_22k) == 3000u, "probe_res_t.pull_lo_22k");
 _Static_assert(offsetof(probe_res_t, extra_i2c_count) == 3148u, "probe_res_t.extra_i2c_count");
 _Static_assert(offsetof(probe_res_t, rail_count) == 3216u, "probe_res_t.rail_count");
-_Static_assert(sizeof(probe_res_t) == 4468u, "probe_res_t size");
+_Static_assert(sizeof(probe_res_t) == 5300u, "probe_res_t size");
 
 typedef struct {
     uint32_t meta;  /* (cycles since start >> 4) << 2 | port (0..3 = GPIO1..4) */

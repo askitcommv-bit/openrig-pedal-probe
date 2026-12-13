@@ -366,7 +366,7 @@ impl Session {
     pub fn on_rail(&mut self, out: &RunOut) {
         self.note_run(out);
         self.extra_i2c = ExtraI2cFinding::from_res(&out.res);
-        self.rail_findings = RailFinding::from_res(&out.res);
+        self.rail_findings = RailFinding::from_res_with_log(&out.res, &out.log);
     }
 
     pub fn on_flash(&mut self, out: &RunOut) {

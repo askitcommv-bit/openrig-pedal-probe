@@ -123,8 +123,8 @@ pub const TONEX_PEDAL: Profile = Profile {
     optional_drive_default: false,
     optional_drive_label: "Power EXT. CONTROL jack (GPIO_B1_09 - verified in #32)",
     optional_drive_note: "Leave OFF for normal runs; enable only when testing an expression pedal plugged into EXT. CONTROL.",
-    // Strictly skip coupled SAI1 pins (B0_01/13/14/15, AD_B0_04/05) and MIDI DIN Out (SD_B0_04).
-    rail_skip: [(1 << 4) | (1 << 5), (1 << 1) | (1 << 13) | (1 << 14) | (1 << 15), 1 << 16, 0],
+    // Strictly skip coupled SAI1 pins (B0_01/13/14/15, AD_B0_04/05), Footswitch B (AD_B1_05), and MIDI DIN (SD_B0_04/05).
+    rail_skip: [(1 << 4) | (1 << 5) | (1 << 21), (1 << 1) | (1 << 13) | (1 << 14) | (1 << 15), (1 << 16) | (1 << 17), 0],
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -224,7 +224,8 @@ pub const TONEX_ONE_PLUS: Profile = Profile {
     optional_drive_default: true,
     optional_drive_label: "Power 3.3 V UI + aux rails (GPIO_AD_B0_05 + GPIO_AD_B0_00)",
     optional_drive_note: "Both rails are already driven by OpenRig on TONEX One+. Wakes the 4 knobs, ALT button, and the LPUART4 (SD_B1_01) Bluetooth / TRS MIDI rail discovered in v0.1.8.",
-    rail_skip: [(1 << 4) | (1 << 5), (1 << 1) | (1 << 13) | (1 << 24), 1 << 4, 0],
+    // Skip mute (AD_B0_03), boot/stomp (AD_B0_04/05, B1_08), ALT (SD_B1_04), ALT Blue LED (AD_B1_03), and SAI MCLK (B0_01/13).
+    rail_skip: [(1 << 3) | (1 << 4) | (1 << 5) | (1 << 19), (1 << 1) | (1 << 13) | (1 << 24), 1 << 4, 0],
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),

@@ -1,9 +1,9 @@
 //! What the app and the probe program exchange in the pedal's RAM: the Rust side of
 //! `fw/probe_abi.h`. The tests pin every offset to the C layout.
 
-pub const ABI: u32 = 5;
+pub const ABI: u32 = 6;
 /// The probe firmware this app carries (`PROBE_FW_VERSION` in `fw/probe_abi.h`).
-pub const FW_VERSION: u32 = 0x0000_0300;
+pub const FW_VERSION: u32 = 0x0000_0301;
 pub const IMAGE_ADDR: u32 = 0x2000_0000;
 pub const CTRL_ADDR: u32 = 0x2023_0000;
 pub const RES_ADDR: u32 = 0x2023_1000;
@@ -27,8 +27,8 @@ pub const I2C_MAX_PEEKS: usize = 6;
 pub const I2C_PEEK_LEN: usize = 16;
 pub const MAX_PAIRS: usize = 32;
 pub const MAX_EXTRA_I2C: usize = 16;
-pub const MAX_RAILS: usize = 24;
-pub const RES_SIZE: usize = 4468;
+pub const MAX_RAILS: usize = 40;
+pub const RES_SIZE: usize = 5300;
 
 pub const ST_BAD_CTRL: u32 = 1 << 0;
 pub const ST_FLASH_INIT: u32 = 1 << 1;
