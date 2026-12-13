@@ -11,8 +11,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define PROBE_ABI          4u
-#define PROBE_FW_VERSION   0x00000203u /* 0.2.3 */
+#define PROBE_ABI          5u
+#define PROBE_FW_VERSION   0x00000300u /* 0.3.0 */
 
 /* Where things live. The image runs from DTCM like the ToneX One probes did; the control block,
  * results and log sit in OCRAM2 above 0x2022_0000, which the boot ROM leaves alone in SDP mode. */
@@ -27,6 +27,7 @@
 
 #define PROBE_MODE_LISTEN  1u
 #define PROBE_MODE_FLASH   2u
+#define PROBE_MODE_RAIL    3u /* opt-in contention-guarded DSE=1 rail/reset finder + all-pairs I2C */
 
 /* probe_ctrl_t.flags bits */
 #define PROBE_FLAG_PULL_SCAN    (1u << 0) /* classify pads via weak 100k PD vs 47k PU (input only) */
@@ -49,6 +50,34 @@
 #define PROBE_I2C_MAX_PEEKS 6u  /* max non-EEPROM I2C devices snapshotted per run */
 #define PROBE_I2C_PEEK_LEN  16u /* raw bytes per strictly read-only I2C snapshot */
 #define PROBE_MAX_PAIRS     32u /* max input-only coupled / triggered pin pairs recorded */
+#define PROBE_MAX_EXTRA_I2C 16u /* max non-standard open-drain all-pairs I2C hits */
+#define PROBE_MAX_RAILS     24u /* max pull-down candidates tested in MODE_RAIL */
+
+typedef struct {
+    uint8_t scl;   /* pin index 0..127 */
+    uint8_t sda;   /* pin index 0..127 */
+    uint8_t addr;  /* 7-bit I2C address */
+    uint8_t _pad;
+} probe_extra_i2c_t;
+_Static_assert(sizeof(probe_extra_i2c_t) == 4u, "probe_extra_i2c_t layout");
+
+typedef struct {
+    uint8_t  pin;          /* candidate pin index 0..127 */
+    uint8_t  flags;        /* bit 0: ok (reached HIGH at DSE=1), bit 1: contention (aborted at 20 us), bit 2: reacted */
+    uint8_t  adc_ch;       /* ADC channel with biggest delta (0xFF if < 200 counts) */
+    uint8_t  i2c_new_bus;  /* bus index 0..7 of first newly ACKing I2C device (0xFF if none) */
+    uint8_t  i2c_new_addr; /* 7-bit address of first newly ACKing I2C device */
+    uint8_t  i2c_new_cnt;  /* total newly ACKing I2C addresses while held HIGH */
+    uint8_t  burst_pin;    /* pin with most edges during 250 ms hold (0xFF if none) */
+    uint8_t  _pad;
+    uint16_t adc_before;
+    uint16_t adc_after;
+    uint32_t burst_edges;
+    uint32_t burst_min_gap;
+    uint32_t rose[4];      /* OTHER watched pins that went LOW -> HIGH while held HIGH */
+    uint32_t fell[4];      /* OTHER watched pins that went HIGH -> LOW while held HIGH */
+} probe_rail_t;
+_Static_assert(sizeof(probe_rail_t) == 52u, "probe_rail_t layout");
 
 typedef struct {
     uint8_t a;     /* pin index 0..127 that received weak 22k input-only pull-up */
@@ -78,9 +107,10 @@ typedef struct {
     uint32_t drive_hi[4]; /* reference profiles only: known rail enables driven high first */
     uint32_t seq;         /* the app's step number, echoed back */
     uint32_t flags;       /* PROBE_FLAG_* bitmask */
+    uint32_t rail_mask[4];/* MODE_RAIL only: allowed candidate pull-down pins (safe_mask still enforced) */
     uint32_t rsv[3];
 } probe_ctrl_t;
-_Static_assert(sizeof(probe_ctrl_t) == 72u, "probe_ctrl_t layout");
+_Static_assert(sizeof(probe_ctrl_t) == 88u, "probe_ctrl_t layout");
 
 typedef struct {
     uint32_t off;       /* flash offset of the image vector table (IVT) */
@@ -141,6 +171,11 @@ typedef struct {
     uint32_t pull_lo_22k[4]; /* pads still LOW even against 22k internal pull-up (strong PD / driven LOW) */
     uint32_t pair_count;
     probe_pair_t pairs[PROBE_MAX_PAIRS];
+    /* ABI v5 extensions: opt-in MODE_RAIL contention-guarded DSE=1 sweep + all-pairs I2C hits */
+    uint32_t extra_i2c_count;
+    probe_extra_i2c_t extra_i2c[PROBE_MAX_EXTRA_I2C];
+    uint32_t rail_count;
+    probe_rail_t rails[PROBE_MAX_RAILS];
 } probe_res_t;
 _Static_assert(offsetof(probe_res_t, edges) == 80u, "probe_res_t.edges");
 _Static_assert(offsetof(probe_res_t, adc_min) == 80u + 3u * 4u * PROBE_PINS, "probe_res_t.adc_min");
@@ -148,7 +183,9 @@ _Static_assert(offsetof(probe_res_t, fl_jedec) == 1616u + 4u * PROBE_ADC_CH * 3u
 _Static_assert(offsetof(probe_res_t, pull_hi) == 2608u, "probe_res_t.pull_hi");
 _Static_assert(offsetof(probe_res_t, i2c_peek_count) == 2780u, "probe_res_t.i2c_peek_count");
 _Static_assert(offsetof(probe_res_t, pull_lo_22k) == 3000u, "probe_res_t.pull_lo_22k");
-_Static_assert(sizeof(probe_res_t) == 3148u, "probe_res_t size");
+_Static_assert(offsetof(probe_res_t, extra_i2c_count) == 3148u, "probe_res_t.extra_i2c_count");
+_Static_assert(offsetof(probe_res_t, rail_count) == 3216u, "probe_res_t.rail_count");
+_Static_assert(sizeof(probe_res_t) == 4468u, "probe_res_t size");
 
 typedef struct {
     uint32_t meta;  /* (cycles since start >> 4) << 2 | port (0..3 = GPIO1..4) */

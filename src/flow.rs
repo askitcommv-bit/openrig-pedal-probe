@@ -2,7 +2,7 @@
 //! about it. No drawing and no USB here, so all of it is testable.
 
 use crate::abi::{self, Ctrl};
-use crate::analysis::{self, Activity, Baseline, I2cBusFinding, I2cPeekFinding, NetCoupling, PullMap};
+use crate::analysis::{self, Activity, Baseline, ExtraI2cFinding, I2cBusFinding, I2cPeekFinding, NetCoupling, PullMap, RailFinding};
 use crate::flash::FlashLayout;
 use crate::profile::Profile;
 use crate::sdp::{ChipInfo, UsbHint};
@@ -102,6 +102,8 @@ pub struct Session {
     pub net_couplings: Vec<NetCoupling>,
     pub i2c_buses: Vec<I2cBusFinding>,
     pub i2c_peeks: Vec<I2cPeekFinding>,
+    pub extra_i2c: Vec<ExtraI2cFinding>,
+    pub rail_findings: Vec<RailFinding>,
     /// Whether the profile's optional verified rail enable (`optional_drive_hi`) is active.
     pub optional_drive: bool,
     /// What moved on its own during the quiet listen.
@@ -135,6 +137,8 @@ impl Session {
             net_couplings: Vec::new(),
             i2c_buses: Vec::new(),
             i2c_peeks: Vec::new(),
+            extra_i2c: Vec::new(),
+            rail_findings: Vec::new(),
             optional_drive: profile.optional_drive_default,
             quiet: None,
             screen: None,
@@ -227,6 +231,25 @@ impl Session {
             drive_hi: self.active_drive_hi(),
             seq: self.next_seq(),
             flags,
+            rail_mask: [0; 4],
+        }
+    }
+
+    pub fn rail_ctrl(&mut self) -> Ctrl {
+        let drive_hi = self.active_drive_hi();
+        let mut rail_mask = [0u32; 4];
+        for p in 0..4 {
+            rail_mask[p] = self.profile.watch[p] & !self.profile.rail_skip[p] & !drive_hi[p];
+        }
+        Ctrl {
+            mode: abi::MODE_RAIL,
+            window_ms: 0,
+            watch: self.profile.watch,
+            adc_mask: self.profile.adc_mask,
+            drive_hi,
+            seq: self.next_seq(),
+            flags: 0,
+            rail_mask,
         }
     }
 
@@ -338,6 +361,12 @@ impl Session {
         if i < self.findings.len() {
             self.findings.remove(i);
         }
+    }
+
+    pub fn on_rail(&mut self, out: &RunOut) {
+        self.note_run(out);
+        self.extra_i2c = ExtraI2cFinding::from_res(&out.res);
+        self.rail_findings = RailFinding::from_res(&out.res);
     }
 
     pub fn on_flash(&mut self, out: &RunOut) {

@@ -62,6 +62,9 @@ pub struct Profile {
     pub optional_drive_default: bool,
     pub optional_drive_label: &'static str,
     pub optional_drive_note: &'static str,
+    /// Pins that MUST NEVER be tested even in the opt-in `MODE_RAIL` contention-guarded sweep
+    /// (e.g. coupled SAI1 clocks, MIDI TX, boot straps).
+    pub rail_skip: [u32; 4],
     pub flash_seen: &'static [FlashSeen],
 }
 
@@ -120,6 +123,8 @@ pub const TONEX_PEDAL: Profile = Profile {
     optional_drive_default: false,
     optional_drive_label: "Power EXT. CONTROL jack (GPIO_B1_09 - verified in #32)",
     optional_drive_note: "Leave OFF for normal runs; enable only when testing an expression pedal plugged into EXT. CONTROL.",
+    // Strictly skip coupled SAI1 pins (B0_01/13/14/15, AD_B0_04/05) and MIDI DIN Out (SD_B0_04).
+    rail_skip: [(1 << 4) | (1 << 5), (1 << 1) | (1 << 13) | (1 << 14) | (1 << 15), 1 << 16, 0],
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -164,6 +169,7 @@ pub const TONEX_ONE: Profile = Profile {
     optional_drive_default: false,
     optional_drive_label: "",
     optional_drive_note: "",
+    rail_skip: [(1 << 4) | (1 << 5), (1 << 1) | (1 << 13) | (1 << 24), 1 << 4, 0],
     flash_seen: &[(0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)")],
 };
 
@@ -218,6 +224,7 @@ pub const TONEX_ONE_PLUS: Profile = Profile {
     optional_drive_default: true,
     optional_drive_label: "Power 3.3 V UI + aux rails (GPIO_AD_B0_05 + GPIO_AD_B0_00)",
     optional_drive_note: "Both rails are already driven by OpenRig on TONEX One+. Wakes the 4 knobs, ALT button, and the LPUART4 (SD_B1_01) Bluetooth / TRS MIDI rail discovered in v0.1.8.",
+    rail_skip: [(1 << 4) | (1 << 5), (1 << 1) | (1 << 13) | (1 << 24), 1 << 4, 0],
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -266,6 +273,7 @@ pub const TONEX_PLUG: Profile = Profile {
     optional_drive_default: false,
     optional_drive_label: "",
     optional_drive_note: "",
+    rail_skip: [0; 4],
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -308,6 +316,11 @@ mod tests {
         // Critical safety guard: AD_B0_05 is coupled to SAI1_BCLK on full-size TONEX Pedal.
         assert_eq!(TONEX_PEDAL.drive_hi[0] & (1 << 5), 0);
         assert_eq!(TONEX_PEDAL.optional_drive_hi[0] & (1 << 5), 0);
+        assert_ne!(TONEX_PEDAL.rail_skip[0] & (1 << 5), 0);
+        assert_ne!(TONEX_PEDAL.rail_skip[0] & (1 << 4), 0);
+        assert_ne!(TONEX_PEDAL.rail_skip[1] & (1 << 15), 0);
+        assert_ne!(TONEX_PEDAL.rail_skip[1] & (1 << 14), 0);
+        assert_ne!(TONEX_PEDAL.rail_skip[2] & (1 << 16), 0);
         assert!(!TONEX_PEDAL.optional_drive_default);
         assert_eq!(TONEX_PLUG.optional_drive_hi, [0; 4]);
         assert_eq!(by_id("tonex-plug").id, TONEX_PLUG.id);

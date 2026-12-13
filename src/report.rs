@@ -1,7 +1,7 @@
 //! The report the user attaches to the GitHub issue: findings only (pads, levels, timings, flash
 //! layout), never any of the pedal's memory contents.
 
-use crate::analysis::{Activity, I2cBusFinding, I2cPeekFinding, NetCoupling, PullMap, RestAdc};
+use crate::analysis::{Activity, ExtraI2cFinding, I2cBusFinding, I2cPeekFinding, NetCoupling, PullMap, RailFinding, RestAdc};
 use crate::flash::FlashLayout;
 use crate::flow::{Check, Finding, Session};
 use crate::sdp::{ChipInfo, UsbHint};
@@ -35,6 +35,10 @@ pub struct Report {
     pub i2c_buses: Vec<I2cBusFinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub i2c_peeks: Vec<I2cPeekFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_i2c: Vec<ExtraI2cFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rail_findings: Vec<RailFinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optional_drive_enabled: Option<String>,
     pub screen: Option<String>,
@@ -93,6 +97,8 @@ impl Report {
             net_couplings: s.net_couplings.clone(),
             i2c_buses: s.i2c_buses.clone(),
             i2c_peeks: s.i2c_peeks.clone(),
+            extra_i2c: s.extra_i2c.clone(),
+            rail_findings: s.rail_findings.clone(),
             optional_drive_enabled: (s.optional_drive && !s.profile.optional_drive_label.is_empty())
                 .then(|| s.profile.optional_drive_label.to_string()),
             screen: s.screen.as_ref().map(|a| a.label()),
@@ -246,6 +252,18 @@ impl Report {
                 for pk in &self.i2c_peeks {
                     let _ = writeln!(m, "- {}", pk.describe());
                 }
+            }
+        }
+        if !self.extra_i2c.is_empty() {
+            let _ = writeln!(m, "\n## All-pairs open-drain I2C scan (non-standard pulled-high pairs)\n");
+            for ex in &self.extra_i2c {
+                let _ = writeln!(m, "- {}", ex.describe());
+            }
+        }
+        if !self.rail_findings.is_empty() {
+            let _ = writeln!(m, "\n## Rail / Reset Finder (opt-in, DSE=1 contention-guarded)\n");
+            for rf in &self.rail_findings {
+                let _ = writeln!(m, "- {}", rf.describe());
             }
         }
         if let Some(s) = &self.screen {

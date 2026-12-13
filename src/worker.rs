@@ -128,7 +128,7 @@ impl UsbBackend {
     /// Reads the results back if the probe has finished run `seq`.
     fn try_collect(seq: u32, progress: &mut dyn FnMut(String, Option<f32>)) -> Result<Option<RunOut>> {
         let mut s = sdp::connect(Duration::from_millis(600))?;
-        let b = s.read_memory(abi::RES_ADDR, abi::RES_SIZE, |_| {})?;
+        let b = read_all(&mut s, abi::RES_ADDR, abi::RES_SIZE, |_| {})?;
         let Some(res) = Res::parse(&b) else { return Ok(None) };
         if res.seq != seq {
             return Ok(None);
@@ -191,22 +191,33 @@ impl Backend for UsbBackend {
             s.jump_and_run(abi::IMAGE_ADDR)?;
         }
         let listen = ctrl.mode == abi::MODE_LISTEN;
+        let rail = ctrl.mode == abi::MODE_RAIL;
         let start = Instant::now();
         // The probe measures its clock (10 ms), settles rails (20-80 ms), and optionally runs pull/net/I2C scans.
         let extra_ms = if ctrl.flags & (abi::FLAG_NET_SCAN | abi::FLAG_I2C_SCAN) != 0 { 220 } else { 90 };
-        let busy_for = if listen { Duration::from_millis(ctrl.window_ms as u64 + extra_ms) } else { Duration::from_secs(2) };
-        let give_up = busy_for + if listen { Duration::from_secs(20) } else { Duration::from_secs(120) };
+        let busy_for = if listen {
+            Duration::from_millis(ctrl.window_ms as u64 + extra_ms)
+        } else if rail {
+            Duration::from_secs(4)
+        } else {
+            Duration::from_secs(2)
+        };
+        let give_up = busy_for + if listen { Duration::from_secs(20) } else if rail { Duration::from_secs(40) } else { Duration::from_secs(120) };
         loop {
             let t = start.elapsed();
             if t < busy_for {
                 if listen {
                     let left = busy_for.saturating_sub(t).as_secs_f32();
                     progress(format!("Listening: {left:.1} s left"), Some(t.as_secs_f32() / busy_for.as_secs_f32()));
+                } else if rail {
+                    progress(format!("Running Rail / Reset Finder (watch screen/LEDs): {:.0} s", t.as_secs_f32()), None);
                 }
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
-            if !listen {
+            if rail {
+                progress(format!("Running Rail / Reset Finder (watch screen/LEDs): {:.0} s", t.as_secs_f32()), None);
+            } else if !listen {
                 progress(format!("Reading the flash layout (read only): {:.0} s", t.as_secs_f32()), None);
             } else {
                 progress("Waiting for the probe to hand back".into(), None);
@@ -254,6 +265,7 @@ mod live_tests {
             drive_hi: [0; 4],
             seq: 1,
             flags: abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK | abi::FLAG_NET_SCAN,
+            rail_mask: [0; 4],
         };
         let out = usb
             .run(&ctrl_listen, &mut |msg, _| println!("  [listen] {msg}"))
@@ -317,6 +329,7 @@ mod live_tests {
             drive_hi: [0; 4],
             seq: 3,
             flags: abi::FLAG_FLOAT_PULLUP,
+            rail_mask: [0; 4],
         };
         let pout = usb
             .run(&ctrl_pu, &mut |msg, _| println!("  [float-pu] {msg}"))

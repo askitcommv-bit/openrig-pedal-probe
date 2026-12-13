@@ -56,6 +56,8 @@ fn base(seq: u32, mode: u32, window_ms: u32) -> Res {
         i2c_peeks: Vec::new(),
         pull_lo_22k: [0; 4],
         pairs: Vec::new(),
+        extra_i2c: Vec::new(),
+        rails: Vec::new(),
     };
     for c in 0..21usize {
         let level: u16 = [1830, 40, 4090, 2210, 980, 12, 3010, 2048, 3300, 640, 4080, 25, 1500, 2600, 3500, 210][c % 16];
@@ -136,6 +138,24 @@ impl DemoBackend {
     fn make(&mut self, ctrl: &Ctrl) -> RunOut {
         let res = if ctrl.mode == abi::MODE_FLASH {
             flash(ctrl.seq)
+        } else if ctrl.mode == abi::MODE_RAIL {
+            let mut r = base(ctrl.seq, abi::MODE_RAIL, 0);
+            r.rails.push(abi::RailProbe {
+                pin: 32,
+                flags: 0b101,
+                adc_ch: 0xFF,
+                i2c_new_bus: 1,
+                i2c_new_addr: 0x4C,
+                i2c_new_cnt: 1,
+                burst_pin: 0xFF,
+                adc_before: 0,
+                adc_after: 0,
+                burst_edges: 0,
+                burst_min_gap: u32::MAX,
+                rose: [0; 4],
+                fell: [0; 4],
+            });
+            r
         } else if ctrl.window_ms == QUIET_MS {
             listen(ctrl.seq, ctrl.window_ms, 0)
         } else {

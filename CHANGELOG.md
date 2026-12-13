@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.0 (2026-12-13)
+
+- **Opt-in contention-guarded Rail / Reset Finder (`MODE_RAIL`, ABI v5, fw `0.3.0`):** Added an explicit opt-in button on Step 2 (Quiet listen) designed to find which `RT1061` pin powers or releases `RESET` on silent companion MCUs like full-size TONEX Pedal's front-panel `MIMXRT1011` (`125-204-1-04`).
+  - Strictly excludes flash, SDRAM, USB, and profile-protected pins (`TONEX_PEDAL` skips coupled `SAI1` clocks `AD_B0_04/05`, `B0_01/13/14/15`, and `SD_B0_04`).
+  - Tests each remaining external pull-down one by one at **minimum drive strength (`DSE = 1`, ~150-260 Ohm)** with a **20 us `SION` contention check**: if the pin fails to reach HIGH (hard-LOW / bus contention), it aborts immediately in 20 us (~1 uJ).
+  - For clean resistor pull-downs (`PSR == 1`), holds HIGH at `DSE = 1` for 250 ms while monitoring every other watched pin (steady state changes + edge/burst counters for UART/SPI/clock wakes), all 20 ADC channels (`>= 200` count jumps), and newly ACKing `LPI2C1..4` devices (e.g. `GPIO_B0_00` waking `PCM1789 @ 0x4C`).
+- **All-pairs open-drain I2C scan (`MODE_RAIL`):** Automatically checks every non-shorted pair of externally pulled-HIGH pins (beyond the 8 standard `LPI2C1..4` pairs) in strictly open-drain read-only mode to catch any non-standard or bit-banged I2C link.
+- **Chunked SDP result reads (`RES_SIZE = 4468`):** `UsbBackend::try_collect` now uses `read_all()` so larger ABI v5 result blocks chunk cleanly over USB HID SDP.
+
 ## v0.1.9 (2026-12-13)
 
 - **TONEX One+ dual verified rails (`GPIO_AD_B0_05` + `GPIO_AD_B0_00`):** Following `v0.1.8`'s discovery that nudging `GPIO_AD_B0_00` drives `GPIO_SD_B1_01` (`LPUART4_RX`) HIGH, the TONEX One+ Step 1 toggle now enables both `GPIO_AD_B0_05` and `GPIO_AD_B0_00` (both already proven safe by OpenRig running live on TONEX One+) so Bluetooth and/or 3.5 mm Type-A TRS MIDI hardware on the `GPIO_AD_B0_00` rail wakes up during Quiet listen and Controls and gets captured by the 8N1 UART/MIDI decoder.

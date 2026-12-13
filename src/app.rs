@@ -69,6 +69,18 @@ impl ProbeApp {
         self.worker.send(Job::Run(ctrl));
     }
 
+    /// Starts the opt-in contention-guarded `MODE_RAIL` Rail / Reset Finder sweep on Step 2.
+    pub fn start_rail_finder(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        let ctrl = self.session.rail_ctrl();
+        self.error = None;
+        self.ran = true;
+        self.busy = Some(Busy { step: Step::Quiet, line: "Starting Rail / Reset Finder".into(), frac: None });
+        self.worker.send(Job::Run(ctrl));
+    }
+
     pub fn ask_hab(&mut self) {
         self.hab_asked = true;
         self.error = None;
@@ -138,13 +150,19 @@ impl ProbeApp {
             Event::Ran(r) => {
                 let Some(b) = self.busy.take() else { return };
                 match r {
-                    Ok(out) => match b.step {
-                        Step::Quiet => self.session.on_quiet(&out),
-                        Step::Sanity => self.session.on_sanity(&out),
-                        Step::Controls => self.session.on_control(&out),
-                        Step::Flash => self.session.on_flash(&out),
-                        _ => {}
-                    },
+                    Ok(out) => {
+                        if out.res.mode == crate::abi::MODE_RAIL {
+                            self.session.on_rail(&out);
+                        } else {
+                            match b.step {
+                                Step::Quiet => self.session.on_quiet(&out),
+                                Step::Sanity => self.session.on_sanity(&out),
+                                Step::Controls => self.session.on_control(&out),
+                                Step::Flash => self.session.on_flash(&out),
+                                _ => {}
+                            }
+                        }
+                    }
                     Err(e) => self.error = Some(e),
                 }
             }

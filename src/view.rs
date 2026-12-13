@@ -304,6 +304,53 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                 muted(ui, &format!("CPU at {:.0} MHz in boot mode, pins read {:.1} million times a second.", hz as f64 / 1e6, sr / 1e6));
             }
         });
+        ui.add_space(10.0);
+        panel(ui, theme::PANEL, |ui| {
+            ui.label(RichText::new("Optional: Rail / Reset Finder (for silent front-panel MCUs)").size(13.5).strong().color(theme::CYAN));
+            muted(ui, "Safely tests unknown pull-down pins one by one at minimum drive strength (DSE=1, aborts in 20 us on contention) and scans all pulled-high pin pairs for extra I2C buses. Watch if the pedal's screen or LEDs flash during the ~5 s scan!");
+            ui.add_space(6.0);
+            let rail_label = if app.session.rail_findings.is_empty() {
+                "Run Rail / Reset Finder (~5 s)"
+            } else {
+                "Run Rail / Reset Finder again"
+            };
+            if secondary(ui, !busy, rail_label) {
+                app.start_rail_finder();
+            }
+            if !app.session.extra_i2c.is_empty() {
+                ui.add_space(6.0);
+                line(ui, "✓", theme::OK, "All-pairs open-drain I2C hits:");
+                for ex in &app.session.extra_i2c {
+                    ui.label(RichText::new(format!("    {}", ex.describe())).size(11.5).color(theme::MUTED).monospace());
+                }
+            }
+            if !app.session.rail_findings.is_empty() {
+                ui.add_space(6.0);
+                let reacted = app.session.rail_findings.iter().filter(|r| r.reacted).count();
+                let contention = app.session.rail_findings.iter().filter(|r| r.contention).count();
+                line(
+                    ui,
+                    "✓",
+                    theme::OK,
+                    &format!(
+                        "Tested {} pull-down candidates: {} reacted, {} hard-LOW/contention (aborted 20 us).",
+                        app.session.rail_findings.len(),
+                        reacted,
+                        contention
+                    ),
+                );
+                for rf in &app.session.rail_findings {
+                    let col = if rf.reacted {
+                        theme::CYAN
+                    } else if rf.contention {
+                        theme::WARN
+                    } else {
+                        theme::MUTED
+                    };
+                    ui.label(RichText::new(format!("    {}", rf.describe())).size(11.5).color(col).monospace());
+                }
+            }
+        });
     }
     next_row(app, ui, app.session.done(Step::Quiet), "Next");
 }

@@ -228,6 +228,154 @@ impl NetCoupling {
     }
 }
 
+/// Non-standard open-drain I2C hit found during the all-pairs pulled-high scan (`MODE_RAIL`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtraI2cFinding {
+    pub scl: String,
+    pub sda: String,
+    pub addr: u8,
+}
+
+impl ExtraI2cFinding {
+    pub fn from_res(res: &Res) -> Vec<ExtraI2cFinding> {
+        res.extra_i2c
+            .iter()
+            .filter_map(|e| {
+                let (sp, sb) = pads::split(e.scl as usize);
+                let (dp, db) = pads::split(e.sda as usize);
+                let scl = format!("{} ({})", pads::pad_name(sp, sb)?, pads::gpio_name(sp, sb));
+                let sda = format!("{} ({})", pads::pad_name(dp, db)?, pads::gpio_name(dp, db));
+                Some(ExtraI2cFinding { scl, sda, addr: e.addr })
+            })
+            .collect()
+    }
+
+    pub fn describe(&self) -> String {
+        let h = i2c_addr_hint(self.addr);
+        if h.is_empty() {
+            format!("SCL {} / SDA {}: 0x{:02X}", self.scl, self.sda, self.addr)
+        } else {
+            format!("SCL {} / SDA {}: 0x{:02X} ({h})", self.scl, self.sda, self.addr)
+        }
+    }
+}
+
+/// One candidate pull-down pin's result from the opt-in contention-guarded `DSE=1` Rail / Reset Finder.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RailFinding {
+    pub pin: usize,
+    pub pad: String,
+    pub gpio: String,
+    /// Reached HIGH cleanly at DSE=1 (~150-260 Ohm) without contention.
+    pub ok: bool,
+    /// Failed to reach HIGH after 20 us at DSE=1 (shorted to GND or actively driven LOW; aborted immediately).
+    pub contention: bool,
+    pub reacted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rose: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fell: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adc_jump: Option<(String, u16, u16)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub i2c_new: Option<(String, u8, u8)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst: Option<(String, u32, PinKind)>,
+}
+
+fn mask_to_pad_labels(mask: &[u32; 4]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (p, &m) in mask.iter().enumerate() {
+        for b in 0..32u32 {
+            if m & (1u32 << b) != 0 {
+                if let Some(pad) = pads::pad_name(p, b) {
+                    out.push(pad);
+                }
+            }
+        }
+    }
+    out
+}
+
+impl RailFinding {
+    pub fn from_res(res: &Res) -> Vec<RailFinding> {
+        let hz = res.cpu_hz.max(1) as f64;
+        res.rails
+            .iter()
+            .filter_map(|rp| {
+                let pin = rp.pin as usize;
+                if pin >= PINS {
+                    return None;
+                }
+                let (p, b) = pads::split(pin);
+                let pad = pads::pad_name(p, b)?;
+                let gpio = pads::gpio_name(p, b);
+                let ok = rp.flags & 1 != 0;
+                let contention = rp.flags & 2 != 0;
+                let reacted = rp.flags & 4 != 0;
+                let rose = mask_to_pad_labels(&rp.rose);
+                let fell = mask_to_pad_labels(&rp.fell);
+                let adc_jump = (rp.adc_ch < ADC_CH as u8).then(|| {
+                    let c = rp.adc_ch as usize;
+                    (format!("{} ({})", pads::adc_name(c), pads::adc_pad(c)), rp.adc_before, rp.adc_after)
+                });
+                let i2c_new = (rp.i2c_new_cnt > 0 && (rp.i2c_new_bus as usize) < I2C_BUS_META.len()).then(|| {
+                    let bus = I2C_BUS_META[rp.i2c_new_bus as usize].0.to_string();
+                    (bus, rp.i2c_new_addr, rp.i2c_new_cnt)
+                });
+                let burst = (rp.burst_pin < PINS as u8 && rp.burst_edges >= 2).then(|| {
+                    let (bp, bb) = pads::split(rp.burst_pin as usize);
+                    let bpad = pads::pad_name(bp, bb).unwrap_or_else(|| pads::gpio_name(bp, bb));
+                    let gap = (rp.burst_min_gap != u32::MAX).then(|| rp.burst_min_gap as f64 / hz);
+                    (bpad, rp.burst_edges, classify(rp.burst_edges, gap, 0.25))
+                });
+                Some(RailFinding {
+                    pin, pad, gpio, ok, contention, reacted, rose, fell, adc_jump, i2c_new, burst,
+                })
+            })
+            .collect()
+    }
+
+    pub fn describe(&self) -> String {
+        let head = format!("{} ({})", self.pad, self.gpio);
+        if self.contention {
+            return format!("{head}: hard-LOW / contention (aborted at 20 us)");
+        }
+        if !self.reacted {
+            return format!("{head}: resistor pull-down (clean HIGH, no other pin reacted)");
+        }
+        let mut parts = Vec::new();
+        if let Some((bus, addr, cnt)) = &self.i2c_new {
+            let h = i2c_addr_hint(*addr);
+            let extra = if *cnt > 1 { format!(" (+{} more)", cnt - 1) } else { String::new() };
+            if h.is_empty() {
+                parts.push(format!("NEW I2C {bus} 0x{addr:02X}{extra}"));
+            } else {
+                parts.push(format!("NEW I2C {bus} 0x{addr:02X} ({h}){extra}"));
+            }
+        }
+        if let Some((bpad, edges, kind)) = &self.burst {
+            let k = match kind {
+                PinKind::SerialBurst { baud } | PinKind::Serial { baud } => format!("~{baud} baud UART"),
+                PinKind::Fast { hz } if *hz >= 1000.0 => format!("~{:.0} kHz clock/bus", hz / 1000.0),
+                PinKind::Fast { hz } => format!("~{hz:.0} Hz"),
+                _ => "toggled".into(),
+            };
+            parts.push(format!("BURST on {bpad} ({edges} edges, {k})"));
+        }
+        if let Some((adc, before, after)) = &self.adc_jump {
+            parts.push(format!("ADC {adc} {before}->{after}"));
+        }
+        if !self.rose.is_empty() {
+            parts.push(format!("ROSE: {}", self.rose.join(", ")));
+        }
+        if !self.fell.is_empty() {
+            parts.push(format!("FELL: {}", self.fell.join(", ")));
+        }
+        format!("{head}: REACTED -> {}", parts.join(" | "))
+    }
+}
+
 /// Known audio codecs and common pedal I2C slaves (7-bit address hints).
 pub fn i2c_addr_hint(addr: u8) -> &'static str {
     match addr {
@@ -877,6 +1025,8 @@ pub(crate) mod tests {
             i2c_peeks: Vec::new(),
             pull_lo_22k: [0; 4],
             pairs: Vec::new(),
+            extra_i2c: Vec::new(),
+            rails: Vec::new(),
         }
     }
 
@@ -1083,5 +1233,49 @@ pub(crate) mod tests {
         assert_eq!(nc.len(), 2);
         assert!(nc[0].describe().contains("GPIO_AD_B0_05 (GPIO1_IO05) <-> GPIO_B0_15 (GPIO2_IO15)"));
         assert!(nc[1].describe().contains("22k PU on GPIO_B1_12 (GPIO2_IO28) -> GPIO_SD_B0_05 (GPIO3_IO17) went HIGH"));
+    }
+
+    #[test]
+    fn rail_findings_and_extra_i2c_describe_cleanly() {
+        let mut r = quiet_res();
+        r.extra_i2c.push(crate::abi::ExtraI2c { scl: 34, sda: 38, addr: 0x3C });
+        let ex = ExtraI2cFinding::from_res(&r);
+        assert_eq!(ex.len(), 1);
+        assert!(ex[0].describe().contains("0x3C") && ex[0].describe().contains("OLED"));
+
+        r.rails.push(crate::abi::RailProbe {
+            pin: 32, // GPIO_B0_00 (PCM1789 RST)
+            flags: 0b101, // ok + reacted
+            adc_ch: 0xFF,
+            i2c_new_bus: 1, // LPI2C2
+            i2c_new_addr: 0x4C,
+            i2c_new_cnt: 1,
+            burst_pin: 0xFF,
+            adc_before: 0,
+            adc_after: 0,
+            burst_edges: 0,
+            burst_min_gap: u32::MAX,
+            rose: [0; 4],
+            fell: [0; 4],
+        });
+        r.rails.push(crate::abi::RailProbe {
+            pin: 8, // GPIO_AD_B0_08
+            flags: 0b010, // contention
+            adc_ch: 0xFF,
+            i2c_new_bus: 0xFF,
+            i2c_new_addr: 0,
+            i2c_new_cnt: 0,
+            burst_pin: 0xFF,
+            adc_before: 0,
+            adc_after: 0,
+            burst_edges: 0,
+            burst_min_gap: u32::MAX,
+            rose: [0; 4],
+            fell: [0; 4],
+        });
+        let rf = RailFinding::from_res(&r);
+        assert_eq!(rf.len(), 2);
+        assert!(rf[0].describe().contains("NEW I2C LPI2C2 0x4C") && rf[0].describe().contains("PCM1789"));
+        assert!(rf[1].describe().contains("hard-LOW / contention"));
     }
 }

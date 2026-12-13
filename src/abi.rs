@@ -1,9 +1,9 @@
 //! What the app and the probe program exchange in the pedal's RAM: the Rust side of
 //! `fw/probe_abi.h`. The tests pin every offset to the C layout.
 
-pub const ABI: u32 = 4;
+pub const ABI: u32 = 5;
 /// The probe firmware this app carries (`PROBE_FW_VERSION` in `fw/probe_abi.h`).
-pub const FW_VERSION: u32 = 0x0000_0203;
+pub const FW_VERSION: u32 = 0x0000_0300;
 pub const IMAGE_ADDR: u32 = 0x2000_0000;
 pub const CTRL_ADDR: u32 = 0x2023_0000;
 pub const RES_ADDR: u32 = 0x2023_1000;
@@ -13,6 +13,7 @@ pub const CTRL_MAGIC: u32 = 0x4342_5250;
 pub const RES_MAGIC: u32 = 0x5242_5250;
 pub const MODE_LISTEN: u32 = 1;
 pub const MODE_FLASH: u32 = 2;
+pub const MODE_RAIL: u32 = 3;
 pub const FLAG_PULL_SCAN: u32 = 1 << 0;
 pub const FLAG_FLOAT_PULLUP: u32 = 1 << 1;
 pub const FLAG_I2C_SCAN: u32 = 1 << 2;
@@ -25,7 +26,9 @@ pub const I2C_BUSES: usize = 8;
 pub const I2C_MAX_PEEKS: usize = 6;
 pub const I2C_PEEK_LEN: usize = 16;
 pub const MAX_PAIRS: usize = 32;
-pub const RES_SIZE: usize = 3148;
+pub const MAX_EXTRA_I2C: usize = 16;
+pub const MAX_RAILS: usize = 24;
+pub const RES_SIZE: usize = 4468;
 
 pub const ST_BAD_CTRL: u32 = 1 << 0;
 pub const ST_FLASH_INIT: u32 = 1 << 1;
@@ -60,6 +63,7 @@ pub struct Ctrl {
     pub drive_hi: [u32; 4],
     pub seq: u32,
     pub flags: u32,
+    pub rail_mask: [u32; 4],
 }
 
 impl Ctrl {
@@ -70,6 +74,7 @@ impl Ctrl {
         w.extend(self.drive_hi);
         w.push(self.seq);
         w.push(self.flags);
+        w.extend(self.rail_mask);
         w.extend([0u32; 3]);
         w.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
@@ -105,6 +110,31 @@ pub struct PinPair {
     pub kind: u8,
     /// bit 0: `b` went HIGH (else went LOW)
     pub flags: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtraI2c {
+    pub scl: u8,
+    pub sda: u8,
+    pub addr: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RailProbe {
+    pub pin: u8,
+    /// bit 0: ok (reached HIGH at DSE=1), bit 1: contention (aborted at 20 us), bit 2: reacted
+    pub flags: u8,
+    pub adc_ch: u8,
+    pub i2c_new_bus: u8,
+    pub i2c_new_addr: u8,
+    pub i2c_new_cnt: u8,
+    pub burst_pin: u8,
+    pub adc_before: u16,
+    pub adc_after: u16,
+    pub burst_edges: u32,
+    pub burst_min_gap: u32,
+    pub rose: [u32; 4],
+    pub fell: [u32; 4],
 }
 
 /// What one probe run sends back.
@@ -156,6 +186,10 @@ pub struct Res {
     pub pull_lo_22k: [u32; 4],
     #[serde(default)]
     pub pairs: Vec<PinPair>,
+    #[serde(default)]
+    pub extra_i2c: Vec<ExtraI2c>,
+    #[serde(default)]
+    pub rails: Vec<RailProbe>,
 }
 
 struct Reader<'a> {
@@ -262,6 +296,39 @@ impl Res {
             r.at += 4;
             all_pairs.push(PinPair { a, b, kind, flags });
         }
+        debug_assert_eq!(r.at, 3148);
+        let n_extra_i2c = (r.u32() as usize).min(MAX_EXTRA_I2C);
+        let mut all_extra_i2c = Vec::with_capacity(MAX_EXTRA_I2C);
+        for _ in 0..MAX_EXTRA_I2C {
+            let scl = r.b[r.at];
+            let sda = r.b[r.at + 1];
+            let addr = r.b[r.at + 2];
+            r.at += 4;
+            all_extra_i2c.push(ExtraI2c { scl, sda, addr });
+        }
+        debug_assert_eq!(r.at, 3216);
+        let n_rails = (r.u32() as usize).min(MAX_RAILS);
+        let mut all_rails = Vec::with_capacity(MAX_RAILS);
+        for _ in 0..MAX_RAILS {
+            let pin = r.b[r.at];
+            let flags = r.b[r.at + 1];
+            let adc_ch = r.b[r.at + 2];
+            let i2c_new_bus = r.b[r.at + 3];
+            let i2c_new_addr = r.b[r.at + 4];
+            let i2c_new_cnt = r.b[r.at + 5];
+            let burst_pin = r.b[r.at + 6];
+            r.at += 8;
+            let adc_before = r.u16();
+            let adc_after = r.u16();
+            let burst_edges = r.u32();
+            let burst_min_gap = r.u32();
+            let rose = r.u32s::<4>();
+            let fell = r.u32s::<4>();
+            all_rails.push(RailProbe {
+                pin, flags, adc_ch, i2c_new_bus, i2c_new_addr, i2c_new_cnt, burst_pin,
+                adc_before, adc_after, burst_edges, burst_min_gap, rose, fell,
+            });
+        }
         debug_assert_eq!(r.at, RES_SIZE);
         Some(Res {
             fw_version, mode, seq, status, cpu_hz, window_cycles, polls, n_log, log_dropped, adc_rounds,
@@ -278,6 +345,8 @@ impl Res {
             i2c_peeks: all_peeks[..n_peeks].to_vec(),
             pull_lo_22k,
             pairs: all_pairs[..n_pairs].to_vec(),
+            extra_i2c: all_extra_i2c[..n_extra_i2c].to_vec(),
+            rails: all_rails[..n_rails].to_vec(),
         })
     }
 
@@ -318,12 +387,12 @@ mod tests {
 
     #[test]
     fn the_control_block_matches_the_c_layout() {
-        let c = Ctrl { mode: MODE_LISTEN, window_ms: 3000, watch: [1, 2, 3, 4], adc_mask: 0x8000_0001, drive_hi: [0, 0x20, 0, 0], seq: 7, flags: FLAG_PULL_SCAN | FLAG_I2C_SCAN };
+        let c = Ctrl { mode: MODE_LISTEN, window_ms: 3000, watch: [1, 2, 3, 4], adc_mask: 0x8000_0001, drive_hi: [0, 0x20, 0, 0], seq: 7, flags: FLAG_PULL_SCAN | FLAG_I2C_SCAN, rail_mask: [0xA, 0xB, 0xC, 0xD] };
         let b = c.to_bytes();
-        assert_eq!(b.len(), 72);
+        assert_eq!(b.len(), 88);
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!((w(0), w(1), w(2), w(3)), (CTRL_MAGIC, ABI, MODE_LISTEN, 3000));
-        assert_eq!((w(4), w(7), w(8), w(10), w(13), w(14)), (1, 4, 0x8000_0001, 0x20, 7, FLAG_PULL_SCAN | FLAG_I2C_SCAN));
+        assert_eq!((w(4), w(7), w(8), w(10), w(13), w(14), w(15), w(18)), (1, 4, 0x8000_0001, 0x20, 7, FLAG_PULL_SCAN | FLAG_I2C_SCAN, 0xA, 0xD));
     }
 
     fn res_bytes() -> Vec<u8> {
@@ -343,7 +412,11 @@ mod tests {
         put(2032 + 32 * 16 + 4, 0x8000_0001); // used[1]
         put(3000, 0x0000_0010); // pull_lo_22k[0]
         put(3016, 1); // pair_count = 1
+        put(3148, 1); // extra_i2c_count = 1
+        put(3216, 1); // rail_count = 1
         b[3020..3024].copy_from_slice(&[5, 47, 1, 1]); // AD_B0_05 <-> B0_15, kind 1, HIGH
+        b[3152..3156].copy_from_slice(&[34, 38, 0x3C, 0]);
+        b[3220..3228].copy_from_slice(&[32, 0b101, 0xFF, 1, 0x4C, 1, 0xFF, 0]);
         b
     }
 
@@ -359,6 +432,9 @@ mod tests {
         assert_eq!(r.used[1], 0x8000_0001);
         assert_eq!(r.pull_lo_22k[0], 0x0000_0010);
         assert_eq!(r.pairs, vec![PinPair { a: 5, b: 47, kind: 1, flags: 1 }]);
+        assert_eq!(r.extra_i2c, vec![ExtraI2c { scl: 34, sda: 38, addr: 0x3C }]);
+        assert_eq!(r.rails.len(), 1);
+        assert_eq!((r.rails[0].pin, r.rails[0].flags, r.rails[0].i2c_new_bus, r.rails[0].i2c_new_addr), (32, 0b101, 1, 0x4C));
     }
 
     #[test]
