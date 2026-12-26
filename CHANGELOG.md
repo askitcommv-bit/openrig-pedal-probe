@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.2 (2026-12-26)
+
+- **TONEX Plug Step 3/4 shutdown fix (`pedal-probe#3`, fw `0.3.2`, same ABI `6`):** Added `Profile::float_pullup` (set to `false` on `TONEX_PLUG`, kept `true` on `TONEX_PEDAL`, `TONEX_ONE`, and `TONEX_ONE_PLUS`) so `Step::Sanity` and `Step::Controls` omit `FLAG_FLOAT_PULLUP` on battery-powered TONEX Plug instead of holding all floating pads HIGH with 47k internal pull-ups for 4 seconds.
+- **Restore `SW_PAD_CTL` after listen windows (`fw/probe.c`):** When `FLAG_FLOAT_PULLUP` is active, `listen()` now saves every watched pad's original `SW_PAD_CTL` register before `scan_pad_pulls()` and restores them cleanly after the listen loop ends (before `peek_i2c_post()` and ROM handoff) so 47k pull-ups never persist across steps.
+- **Updated TONEX Plug profile (`#148`):** Recorded `@jacob-haslam`'s confirmed hardware findings (HAB-open i.MX RT106x 528 MHz, 32 MB SDRAM, 16 MB Winbond W25Q128JV-IM flash, `LPI2C2_ALT` `0x53`/`0x55`, `LPI2C4` pulled high, `GPIO_B0_01 <-> GPIO_B0_13` coupled net, and `GPIO_AD_B0_00` weak external pull-down) and pointed `TONEX_PLUG.issue_url` to `#148`.
+
 ## v0.2.1 (2026-12-13)
 
 - **Active-LOW Reset Finder + 500 ms post-reset boot-burst capture & UART decode (ABI v6, fw `0.3.1`):** Phase 2 of the opt-in Rail & Reset Finder now also tests externally pulled-HIGH non-I2C pins by pulling each one LOW at minimum drive strength (`DSE = 1`) with a 20 us `SION` contention abort (flagging actively driven HIGH companion-MCU outputs like TONEX Pedal `GPIO_B0_07` as `hard-HIGH / driven output`). For resistor pull-ups (`RESET_B` candidates), it holds LOW for 20 ms to catch any companion-MCU pins that tri-state/flip during hardware reset, then releases HIGH and monitors all pins for 500 ms with full edge logging and automatic 8N1 UART decoding to catch any boot/handshake packet (for TONEX Pedal `MIMXRT1011` and TONEX One+ Bluetooth `B0_07`/`EMC_41`).

@@ -212,7 +212,8 @@ static void delay_cycles(uint32_t cyc) {
  * restoring original SW_PAD_CTL immediately. Optionally leaves 47k PU on floating non-ADC pads
  * so active-LOW buttons without external pull-up resistors register cleanly. */
 static void scan_pad_pulls(const uint32_t m[4], uint32_t cpu_hz, uint32_t pull_hi[4],
-                           uint32_t pull_lo[4], int apply_float_pu, uint32_t adc_mask) {
+                           uint32_t pull_lo[4], int apply_float_pu, uint32_t adc_mask,
+                           uint32_t out_saved[4][32]) {
     uint32_t saved_pad[4][32];
     uint32_t settle = cpu_hz / 2000u; /* 0.5 ms */
 
@@ -223,7 +224,9 @@ static void scan_pad_pulls(const uint32_t m[4], uint32_t cpu_hz, uint32_t pull_h
             if (!(m[p] & (1u << b))) continue;
             uint32_t mux = pad_mux(p, b);
             if (!mux) continue;
-            saved_pad[p][b] = REG32(PAD_OF(mux));
+            uint32_t v = REG32(PAD_OF(mux));
+            saved_pad[p][b] = v;
+            if (out_saved) out_saved[p][b] = v;
             REG32(PAD_OF(mux)) = PAD_PD_100K;
         }
     }
@@ -645,9 +648,13 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
         scan_i2c_buses(r->cpu_hz, r, (flags & PROBE_FLAG_I2C_PEEK) != 0u);
     }
 
+    uint32_t float_saved[4][32];
+    int float_pu_applied = 0;
     if (flags & (PROBE_FLAG_PULL_SCAN | PROBE_FLAG_FLOAT_PULLUP)) {
         uint32_t phi[4], plo[4];
-        scan_pad_pulls(m, r->cpu_hz, phi, plo, (flags & PROBE_FLAG_FLOAT_PULLUP) != 0u, adc_mask);
+        int do_float = (flags & PROBE_FLAG_FLOAT_PULLUP) != 0u;
+        scan_pad_pulls(m, r->cpu_hz, phi, plo, do_float, adc_mask, do_float ? float_saved : 0);
+        float_pu_applied = do_float;
         for (uint32_t p = 0; p < 4u; p++) {
             r->pull_hi[p] = phi[p];
             r->pull_lo[p] = plo[p];
@@ -753,6 +760,17 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     r->log_dropped = dropped;
     r->polls = polls;
     r->adc_rounds = adc_rounds;
+    if (float_pu_applied) {
+        /* Restore original SW_PAD_CTL so 47k float pull-ups never persist across ROM handoff. */
+        for (uint32_t p = 0; p < 4u; p++) {
+            for (uint32_t b = 0; b < 32u; b++) {
+                if (!(m[p] & (1u << b))) continue;
+                uint32_t mux = pad_mux(p, b);
+                if (!mux) continue;
+                REG32(PAD_OF(mux)) = float_saved[p][b];
+            }
+        }
+    }
     if (flags & PROBE_FLAG_I2C_PEEK) {
         peek_i2c_post(r->cpu_hz, r);
     }
@@ -947,7 +965,7 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
 
     /* Baseline pull classification. */
     uint32_t phi[4], plo[4];
-    scan_pad_pulls(m, r->cpu_hz, phi, plo, 0, adc_mask);
+    scan_pad_pulls(m, r->cpu_hz, phi, plo, 0, adc_mask, 0);
     for (uint32_t p = 0; p < 4u; p++) {
         r->pull_hi[p] = phi[p];
         r->pull_lo[p] = plo[p];

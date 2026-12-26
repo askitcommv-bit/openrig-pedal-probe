@@ -220,7 +220,13 @@ impl Session {
     pub fn listen_ctrl(&mut self, window_ms: u32) -> Ctrl {
         let flags = match self.step {
             Step::Quiet => abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK | abi::FLAG_NET_SCAN,
-            Step::Sanity | Step::Controls => abi::FLAG_FLOAT_PULLUP | abi::FLAG_I2C_PEEK,
+            Step::Sanity | Step::Controls => {
+                let mut f = abi::FLAG_I2C_PEEK;
+                if self.profile.float_pullup {
+                    f |= abi::FLAG_FLOAT_PULLUP;
+                }
+                f
+            }
             _ => 0,
         };
         Ctrl {
@@ -590,5 +596,20 @@ mod tests {
         assert_eq!(midi_finding.timelines[0].0, 64 + 17);
         assert!(!midi_finding.timelines[0].1.is_empty());
         assert_eq!(s.reported_checks()[1], ("MIDI DIN In", Check::Found));
+    }
+
+    #[test]
+    fn tonex_plug_skips_float_pullup_on_button_steps() {
+        use crate::profile::{TONEX_ONE_PLUS, TONEX_PLUG};
+        for p in [&TONEX_PLUG, &TONEX_PEDAL, &TONEX_ONE, &TONEX_ONE_PLUS] {
+            let mut s = ready(p);
+            for step in [Step::Sanity, Step::Controls] {
+                s.step = step;
+                let ctrl = s.listen_ctrl(4000);
+                assert_ne!(ctrl.flags & abi::FLAG_I2C_PEEK, 0, "{} {:?}", p.id, step);
+                let has_fp = (ctrl.flags & abi::FLAG_FLOAT_PULLUP) != 0;
+                assert_eq!(has_fp, p.float_pullup, "{} {:?}", p.id, step);
+            }
+        }
     }
 }

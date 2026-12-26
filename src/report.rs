@@ -471,7 +471,7 @@ mod tests {
             "## Chip registers (read only over SDP)",
             "Silicon (DIGPROG): 0x006C0001 (i.MX RT106x",
             "Resting ADC levels (12-bit, ~3.3 V reference):",
-            "## TONEX Plug notes",
+            "## Known so far (issue #148)",
         ] {
             assert!(md.contains(want), "missing {want:?} in\n{md}");
         }

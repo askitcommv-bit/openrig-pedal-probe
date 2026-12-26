@@ -3,7 +3,7 @@
 
 pub const ABI: u32 = 6;
 /// The probe firmware this app carries (`PROBE_FW_VERSION` in `fw/probe_abi.h`).
-pub const FW_VERSION: u32 = 0x0000_0301;
+pub const FW_VERSION: u32 = 0x0000_0302;
 pub const IMAGE_ADDR: u32 = 0x2000_0000;
 pub const CTRL_ADDR: u32 = 0x2023_0000;
 pub const RES_ADDR: u32 = 0x2023_1000;
@@ -384,6 +384,25 @@ pub fn parse_log(b: &[u8]) -> Vec<Rec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fw_version_and_abi_match_c_header() {
+        let h = include_str!("../fw/probe_abi.h");
+        let parse_define = |name: &str| -> u32 {
+            let line = h
+                .lines()
+                .find(|l| l.starts_with("#define ") && l.split_whitespace().nth(1) == Some(name))
+                .unwrap_or_else(|| panic!("missing #define {name} in fw/probe_abi.h"));
+            let tok = line.split_whitespace().nth(2).unwrap().trim_end_matches('u');
+            if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+                u32::from_str_radix(hex, 16).unwrap()
+            } else {
+                tok.parse().unwrap()
+            }
+        };
+        assert_eq!(ABI, parse_define("PROBE_ABI"));
+        assert_eq!(FW_VERSION, parse_define("PROBE_FW_VERSION"));
+    }
 
     #[test]
     fn the_control_block_matches_the_c_layout() {

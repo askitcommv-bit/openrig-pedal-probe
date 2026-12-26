@@ -36,6 +36,9 @@ pub struct Profile {
     /// Where `sanity_known` comes from, shown next to the result.
     pub sanity_source: &'static str,
     pub has_screen: bool,
+    /// Apply weak 47k internal pull-ups to floating non-ADC pads during button steps.
+    /// Disabled on battery-powered devices where floating pads can trigger power-off lines.
+    pub float_pullup: bool,
     /// Names offered when labelling a control (free text is always possible too).
     pub control_names: &'static [&'static str],
     /// Controls OpenRig already knows: a reference run checks the probe finds each of them.
@@ -88,6 +91,7 @@ pub const TONEX_PEDAL: Profile = Profile {
     sanity_known: &[Signal::Pin(21)],
     sanity_source: "reported in issue #32",
     has_screen: true,
+    float_pullup: true,
     control_names: &[
         "Footswitch B",
         "EXT. CONTROL (expression / switch)",
@@ -146,6 +150,7 @@ pub const TONEX_ONE: Profile = Profile {
     sanity_known: &[Signal::Pin(32 + 24), Signal::Pin(4)],
     sanity_source: "what OpenRig's firmware reads",
     has_screen: false,
+    float_pullup: true,
     control_names: &["Stomp switch", "ALT button", "Bass", "Mid", "Treble", "Volume"],
     known: &[
         Known { name: "Stomp switch", signals: &[Signal::Pin(32 + 24), Signal::Pin(4)] },
@@ -187,6 +192,7 @@ pub const TONEX_ONE_PLUS: Profile = Profile {
     sanity_known: &[Signal::Pin(32 + 24), Signal::Pin(4)],
     sanity_source: "confirmed in issue #36",
     has_screen: false,
+    float_pullup: true,
     control_names: &[
         "Stomp switch",
         "ALT button",
@@ -246,6 +252,7 @@ pub const TONEX_PLUG: Profile = Profile {
     sanity_known: &[],
     sanity_source: "",
     has_screen: false,
+    float_pullup: false,
     control_names: &[
         "Preset Up",
         "Preset Down",
@@ -257,15 +264,17 @@ pub const TONEX_PLUG: Profile = Profile {
         "Bluetooth / pairing",
     ],
     known: &[],
-    hardware_title: "TONEX Plug notes",
+    hardware_title: "Known so far (issue #148)",
     reported_hardware: &[
-        "Pocket battery-powered headphone amp (IK000202): USB-C audio/power, Bluetooth (audio + TONEX Control BLE), 5 buttons, RGB LEDs",
-        "Listen-only discovery mode: drives zero pins, identifies USB VID:PID even if it is not an i.MX RT106x, and captures resting ADC levels (battery / resistor-ladder / jack sense)",
+        "MIMXRT106x (528 MHz speed grade, HAB open), 32 MB SDRAM (SEMC_BR0 0x8000001B), 16 MB Winbond W25Q128JV-IM flash (FCB at 0x0000, IVT at 0x1000)",
+        "I2C confirmed: LPI2C2_ALT (SD_B1_11/10) hosts 0x53 + 0x55 (24Cxx EEPROMs); LPI2C4 (AD_B0_12/13) pulled high (~3.30 V, no ACKs at rest)",
+        "GPIO_B0_01 <-> GPIO_B0_13 passively coupled floating net; GPIO_AD_B0_00 is the sole weak external pull-down (~22k-68k EN/rail candidate)",
+        "v0.2.2 fix (pedal-probe#3): keeps floating pads at boot-ROM defaults on Steps 3/4 (disables 47k float pull-ups) so battery/PMIC power-off lines are not tripped",
     ],
     reported_controls: &[],
     controls_hint: "TONEX Plug tip: test Preset Up/Down, Volume +/-, Power, and plugging/unplugging headphones or the 1/4\" input. Quiet listen automatically captures Bluetooth UART/SPI lines and resting ADC levels (battery divider or resistor-ladder buttons).",
-    issue_url: "https://github.com/askitcommv-bit/openrig-tonex-one/issues",
-    issue_label: "OpenRig issues on GitHub",
+    issue_url: "https://github.com/askitcommv-bit/openrig-tonex-one/issues/148",
+    issue_label: "issue #148 on GitHub",
     watch: WATCH_ALL,
     adc_mask: ADC_ALL,
     drive_hi: [0; 4],
@@ -328,5 +337,9 @@ mod tests {
         assert!(!TONEX_PLUG.is_reference());
         assert_eq!(TONEX_PLUG.drive_hi, [0; 4]);
         assert!(!TONEX_PLUG.has_screen);
+        assert!(!TONEX_PLUG.float_pullup);
+        assert!(TONEX_PEDAL.float_pullup);
+        assert!(TONEX_ONE.float_pullup);
+        assert!(TONEX_ONE_PLUS.float_pullup);
     }
 }
