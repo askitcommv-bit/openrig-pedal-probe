@@ -68,6 +68,9 @@ pub struct Profile {
     /// Pins that MUST NEVER be tested even in the opt-in `MODE_RAIL` contention-guarded sweep
     /// (e.g. coupled SAI1 clocks, MIDI TX, boot straps).
     pub rail_skip: [u32; 4],
+    /// Run Phase 2 active-LOW pulls on externally pulled-HIGH pins in `MODE_RAIL`.
+    /// Disabled on battery-powered devices where pulled-HIGH power-hold lines would turn the unit off.
+    pub rail_reset_scan: bool,
     pub flash_seen: &'static [FlashSeen],
 }
 
@@ -129,6 +132,7 @@ pub const TONEX_PEDAL: Profile = Profile {
     optional_drive_note: "Leave OFF for normal runs; enable only when testing an expression pedal plugged into EXT. CONTROL.",
     // Strictly skip coupled SAI1 pins (B0_01/13/14/15, AD_B0_04/05), Footswitch B (AD_B1_05), and MIDI DIN (SD_B0_04/05).
     rail_skip: [(1 << 4) | (1 << 5) | (1 << 21), (1 << 1) | (1 << 13) | (1 << 14) | (1 << 15), (1 << 16) | (1 << 17), 0],
+    rail_reset_scan: true,
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -175,6 +179,7 @@ pub const TONEX_ONE: Profile = Profile {
     optional_drive_label: "",
     optional_drive_note: "",
     rail_skip: [(1 << 4) | (1 << 5), (1 << 1) | (1 << 13) | (1 << 24), 1 << 4, 0],
+    rail_reset_scan: true,
     flash_seen: &[(0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)")],
 };
 
@@ -232,6 +237,7 @@ pub const TONEX_ONE_PLUS: Profile = Profile {
     optional_drive_note: "Both rails are already driven by OpenRig on TONEX One+. Wakes the 4 knobs, ALT button, and the LPUART4 (SD_B1_01) Bluetooth / TRS MIDI rail discovered in v0.1.8.",
     // Skip mute (AD_B0_03), boot/stomp (AD_B0_04/05, B1_08), ALT (SD_B1_04), ALT Blue LED (AD_B1_03), and SAI MCLK (B0_01/13).
     rail_skip: [(1 << 3) | (1 << 4) | (1 << 5) | (1 << 19), (1 << 1) | (1 << 13) | (1 << 24), 1 << 4, 0],
+    rail_reset_scan: true,
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -269,7 +275,7 @@ pub const TONEX_PLUG: Profile = Profile {
         "MIMXRT106x (528 MHz speed grade, HAB open), 32 MB SDRAM (SEMC_BR0 0x8000001B), 16 MB Winbond W25Q128JV-IM flash (FCB at 0x0000, IVT at 0x1000)",
         "I2C confirmed: LPI2C2_ALT (SD_B1_11/10) hosts 0x53 + 0x55 (24Cxx EEPROMs); LPI2C4 (AD_B0_12/13) pulled high (~3.30 V, no ACKs at rest)",
         "GPIO_B0_01 <-> GPIO_B0_13 passively coupled floating net; GPIO_AD_B0_00 is the sole weak external pull-down (~22k-68k EN/rail candidate)",
-        "v0.2.2 fix (pedal-probe#3): keeps floating pads at boot-ROM defaults on Steps 3/4 (disables 47k float pull-ups) so battery/PMIC power-off lines are not tripped",
+        "v0.2.2 fixed Steps 3/4 shutdown (#148); v0.2.3 adds opt-in GPIO_AD_B0_00 toggle + pull-downs-only Rail Finder (skips pulling pulled-HIGH power-hold pins LOW)",
     ],
     reported_controls: &[],
     controls_hint: "TONEX Plug tip: test Preset Up/Down, Volume +/-, Power, and plugging/unplugging headphones or the 1/4\" input. Quiet listen automatically captures Bluetooth UART/SPI lines and resting ADC levels (battery divider or resistor-ladder buttons).",
@@ -279,11 +285,12 @@ pub const TONEX_PLUG: Profile = Profile {
     adc_mask: ADC_ALL,
     drive_hi: [0; 4],
     drive_note: "",
-    optional_drive_hi: [0; 4],
+    optional_drive_hi: [1 << 0, 0, 0, 0], // GPIO_AD_B0_00 (sole weak pull-down; same aux rail pin as TONEX One+)
     optional_drive_default: false,
-    optional_drive_label: "",
-    optional_drive_note: "",
+    optional_drive_label: "Try candidate aux rail (GPIO_AD_B0_00 - sole weak pull-down)",
+    optional_drive_note: "OFF by default. Enable to test whether GPIO_AD_B0_00 wakes the buttons, audio codec, or Bluetooth (same aux rail pin as TONEX One+).",
     rail_skip: [0; 4],
+    rail_reset_scan: false,
     flash_seen: &[
         (0x0018_40EF, "Winbond W25Q128JV-IQ (16 MB)"),
         (0x0018_70EF, "Winbond W25Q128JV-IM (16 MB)"),
@@ -332,7 +339,12 @@ mod tests {
         assert_ne!(TONEX_PEDAL.rail_skip[1] & (1 << 14), 0);
         assert_ne!(TONEX_PEDAL.rail_skip[2] & (1 << 16), 0);
         assert!(!TONEX_PEDAL.optional_drive_default);
-        assert_eq!(TONEX_PLUG.optional_drive_hi, [0; 4]);
+        assert_eq!(TONEX_PLUG.optional_drive_hi, [1 << 0, 0, 0, 0]);
+        assert!(!TONEX_PLUG.optional_drive_default);
+        assert!(!TONEX_PLUG.rail_reset_scan);
+        assert!(TONEX_PEDAL.rail_reset_scan);
+        assert!(TONEX_ONE.rail_reset_scan);
+        assert!(TONEX_ONE_PLUS.rail_reset_scan);
         assert_eq!(by_id("tonex-plug").id, TONEX_PLUG.id);
         assert!(!TONEX_PLUG.is_reference());
         assert_eq!(TONEX_PLUG.drive_hi, [0; 4]);

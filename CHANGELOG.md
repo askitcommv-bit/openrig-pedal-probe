@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.3 (2026-12-26)
+
+- **TONEX Plug pull-downs-only Rail Finder & candidate aux-rail toggle (`#148`, fw `0.3.3`, same ABI `6`):** Added `PROBE_FLAG_RAIL_NO_RESET` (`1 << 5`) and `Profile::rail_reset_scan` (`false` on `TONEX_PLUG`, `true` on the other 3 profiles) so `MODE_RAIL` skips both `scan_extra_i2c_pairs()` (DSE=6 open-drain pulls on pulled-HIGH pins) and Phase 2 active-LOW pulls on externally pulled-HIGH pins (avoiding tripping battery-powered power-hold lines), and respects `rail_skip` in `scan_extra_i2c_pairs()` on all profiles. Added an opt-in, OFF-by-default Step 1 toggle for `GPIO_AD_B0_00` (the sole weak external pull-down on TONEX Plug and verified aux rail on TONEX One+).
+
 ## v0.2.2 (2026-12-26)
 
 - **TONEX Plug Step 3/4 shutdown fix (`pedal-probe#3`, fw `0.3.2`, same ABI `6`):** Added `Profile::float_pullup` (set to `false` on `TONEX_PLUG`, kept `true` on `TONEX_PEDAL`, `TONEX_ONE`, and `TONEX_ONE_PLUS`) so `Step::Sanity` and `Step::Controls` omit `FLAG_FLOAT_PULLUP` on battery-powered TONEX Plug instead of holding all floating pads HIGH with 47k internal pull-ups for 4 seconds.

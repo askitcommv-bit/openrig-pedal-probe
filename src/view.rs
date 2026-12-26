@@ -306,10 +306,27 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
         });
         ui.add_space(10.0);
         panel(ui, theme::PANEL, |ui| {
-            ui.label(RichText::new("Optional: Rail & Active-LOW Reset Finder (for companion MCUs)").size(13.5).strong().color(theme::CYAN));
-            muted(ui, "Safely tests pull-downs HIGH (250 ms) AND non-I2C pull-ups LOW (20 ms reset pulse + 500 ms boot-burst capture & UART decode) at minimum drive strength (DSE=1, aborts in 20 us on contention), plus all-pairs open-drain I2C. Watch if the screen or LEDs flash!");
+            let (rail_title, rail_desc) = if app.session.profile.rail_reset_scan {
+                (
+                    "Optional: Rail & Active-LOW Reset Finder (for companion MCUs)",
+                    "Safely tests pull-downs HIGH (250 ms) AND non-I2C pull-ups LOW (20 ms reset pulse + 500 ms boot-burst capture & UART decode) at minimum drive strength (DSE=1, aborts in 20 us on contention), plus all-pairs open-drain I2C. Watch if the screen or LEDs flash!",
+                )
+            } else {
+                (
+                    "Optional: Rail Finder (pull-downs only)",
+                    "Safely tests external pull-downs HIGH (250 ms) at minimum drive strength (DSE=1, aborts in 20 us on contention). Skips pulling pulled-HIGH pins LOW (no Phase 2 reset pulse or all-pairs extra I2C) so battery power-hold lines stay untouched.",
+                )
+            };
+            ui.label(RichText::new(rail_title).size(13.5).strong().color(theme::CYAN));
+            muted(ui, rail_desc);
             ui.add_space(6.0);
-            let rail_label = if app.session.rail_findings.is_empty() {
+            let rail_label = if !app.session.profile.rail_reset_scan {
+                if app.session.rail_findings.is_empty() {
+                    "Run Rail Finder (pull-downs only, ~6 s)"
+                } else {
+                    "Run Rail Finder again"
+                }
+            } else if app.session.rail_findings.is_empty() {
                 "Run Rail & Reset Finder (~10 s)"
             } else {
                 "Run Rail & Reset Finder again"

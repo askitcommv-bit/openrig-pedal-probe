@@ -937,7 +937,8 @@ static uint32_t g_rail_edges[PROBE_PINS];
 static uint32_t g_rail_mgap[PROBE_PINS];
 
 static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
-                      const uint32_t drive_hi[4], const uint32_t rail_mask[4]) {
+                      const uint32_t drive_hi[4], const uint32_t rail_mask[4],
+                      uint32_t flags) {
     volatile probe_res_t *r = RES;
     uint32_t m[4], d[4], allow[4];
     for (uint32_t p = 0; p < 4u; p++) {
@@ -971,8 +972,14 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
         r->pull_lo[p] = plo[p];
     }
 
-    /* Open-drain all-pairs I2C scan on non-standard pulled-HIGH pins. */
-    scan_extra_i2c_pairs(phi, r->cpu_hz, r);
+    /* Open-drain all-pairs I2C scan on non-standard pulled-HIGH pins.
+     * Skipped when PROBE_FLAG_RAIL_NO_RESET is set (pulls pins LOW at DSE=6, which shuts off
+     * battery-powered devices with pulled-HIGH power-hold lines) and masked by `allow`. */
+    if (!(flags & PROBE_FLAG_RAIL_NO_RESET)) {
+        uint32_t phi_allow[4];
+        for (uint32_t p = 0; p < 4u; p++) phi_allow[p] = phi[p] & allow[p];
+        scan_extra_i2c_pairs(phi_allow, r->cpu_hz, r);
+    }
 
     /* Baseline ADCs (after 3 ms settle). */
     delay_cycles(r->cpu_hz / 333u);
@@ -1132,10 +1139,9 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
     }
 
     /* Phase 2: Active-LOW Reset Finder on externally pulled-HIGH non-I2C pins.
-     * Pulls each candidate LOW at DSE=1 (20 us contention check -> 20 ms reset pulse), records
-     * any companion-MCU pins that tri-state/flip while held LOW, then releases HIGH and listens
-     * for 500 ms to capture any post-reset boot/handshake UART or SPI burst! */
-    for (uint32_t p = 0; p < 4u && n_rails < PROBE_MAX_RAILS; p++) {
+     * Skipped when PROBE_FLAG_RAIL_NO_RESET is set (e.g. battery-powered devices where
+     * pulling a power-hold pin LOW shuts the unit off). */
+    for (uint32_t p = 0; p < 4u && n_rails < PROBE_MAX_RAILS && !(flags & PROBE_FLAG_RAIL_NO_RESET); p++) {
         uint32_t cand = phi[p] & allow[p];
         for (uint32_t b = 0; b < 32u && n_rails < PROBE_MAX_RAILS; b++) {
             if (!(cand & (1u << b))) continue;
@@ -1517,7 +1523,7 @@ int main(void) {
             drive[p] = c->drive_hi[p];
             rmask[p] = c->rail_mask[p];
         }
-        rail_find(watch, c->adc_mask, drive, rmask);
+        rail_find(watch, c->adc_mask, drive, rmask, c->flags);
     } else {
         r->status |= PROBE_ST_BAD_CTRL;
     }

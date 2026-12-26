@@ -254,7 +254,7 @@ impl Session {
             adc_mask: self.profile.adc_mask,
             drive_hi,
             seq: self.next_seq(),
-            flags: 0,
+            flags: if self.profile.rail_reset_scan { 0 } else { abi::FLAG_RAIL_NO_RESET },
             rail_mask,
         }
     }
@@ -596,6 +596,17 @@ mod tests {
         assert_eq!(midi_finding.timelines[0].0, 64 + 17);
         assert!(!midi_finding.timelines[0].1.is_empty());
         assert_eq!(s.reported_checks()[1], ("MIDI DIN In", Check::Found));
+    }
+
+    #[test]
+    fn tonex_plug_skips_rail_reset_scan() {
+        use crate::profile::{TONEX_ONE_PLUS, TONEX_PLUG};
+        for p in [&TONEX_PLUG, &TONEX_PEDAL, &TONEX_ONE, &TONEX_ONE_PLUS] {
+            let mut s = ready(p);
+            let ctrl = s.rail_ctrl();
+            let no_reset = (ctrl.flags & abi::FLAG_RAIL_NO_RESET) != 0;
+            assert_eq!(no_reset, !p.rail_reset_scan, "{}", p.id);
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@
 #include <stddef.h>
 
 #define PROBE_ABI          6u
-#define PROBE_FW_VERSION   0x00000302u /* 0.3.2 */
+#define PROBE_FW_VERSION   0x00000303u /* 0.3.3 */
 
 /* Where things live. The image runs from DTCM like the ToneX One probes did; the control block,
  * results and log sit in OCRAM2 above 0x2022_0000, which the boot ROM leaves alone in SDP mode. */
@@ -34,7 +34,8 @@
 #define PROBE_FLAG_FLOAT_PULLUP (1u << 1) /* apply weak 47k PU to floating non-ADC pads while listening */
 #define PROBE_FLAG_I2C_SCAN     (1u << 2) /* read-only open-drain I2C ACK scan on pulled-high LPI2C pairs */
 #define PROBE_FLAG_I2C_PEEK     (1u << 3) /* read-only 16-byte raw I2C pre/post snapshots on non-EEPROM ACKs */
-#define PROBE_FLAG_NET_SCAN     (1u << 4) /* input-only 22k pull-down strength + net-coupling matrix */
+#define PROBE_FLAG_NET_SCAN       (1u << 4) /* input-only 22k pull-down strength + net-coupling matrix */
+#define PROBE_FLAG_RAIL_NO_RESET  (1u << 5) /* MODE_RAIL: skip Phase 2 active-LOW pulls on pulled-HIGH pins */
 
 /* status bits */
 #define PROBE_ST_BAD_CTRL     (1u << 0)
