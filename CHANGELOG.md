@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.4 (2026-12-28)
+
+- **TONEX Plug targeted pull-down & bisection Rail Finder (`#148`, same fw `0.3.3`, ABI `6`):** Because sweeping all 24 strong pull-downs HIGH still powers the TONEX Plug off in `v0.2.3` (even with `FLAG_RAIL_NO_RESET`), Step 2 on `rail_reset_scan = false` profiles now offers safe subset and single-pin `MODE_RAIL` runs using ABI 6's existing `rail_mask`: quick **`Test GPIO_AD_B0_05 only`**, **`First half` / `Second half` (untested)** bisection buttons, a **`Single pin`** dropdown (marking already-tested/reacted pins), and scaled wait/timeout durations for small pull-down subsets (`busy_for` scales with candidate count; `20 s` fail-fast margin when `<= 14` pins). Results merge into `rail_findings` across runs, and Step 2 notes you can skip straight to Step 3 with `GPIO_AD_B0_00` enabled.
+- **Updated TONEX Plug profile (`#148`):** Recorded `@jacob-haslam`'s `v0.2.3` confirmation that enabling `GPIO_AD_B0_00` is safe and raises `ADC1_IN8 (GPIO_AD_B1_03)` from `~0.00 V` (`5`) to `~1.30 V` (`1615`), and that one of the remaining 24 strong pull-downs acts as an active-HIGH shutdown line.
+
 ## v0.2.3 (2026-12-26)
 
 - **TONEX Plug pull-downs-only Rail Finder & candidate aux-rail toggle (`#148`, fw `0.3.3`, same ABI `6`):** Added `PROBE_FLAG_RAIL_NO_RESET` (`1 << 5`) and `Profile::rail_reset_scan` (`false` on `TONEX_PLUG`, `true` on the other 3 profiles) so `MODE_RAIL` skips both `scan_extra_i2c_pairs()` (DSE=6 open-drain pulls on pulled-HIGH pins) and Phase 2 active-LOW pulls on externally pulled-HIGH pins (avoiding tripping battery-powered power-hold lines), and respects `rail_skip` in `scan_extra_i2c_pairs()` on all profiles. Added an opt-in, OFF-by-default Step 1 toggle for `GPIO_AD_B0_00` (the sole weak external pull-down on TONEX Plug and verified aux rail on TONEX One+).

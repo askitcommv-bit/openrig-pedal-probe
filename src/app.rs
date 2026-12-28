@@ -35,6 +35,8 @@ pub struct ProbeApp {
     pub saved: Option<PathBuf>,
     pub copied_at: Option<Instant>,
     pub reports_dir: PathBuf,
+    /// Selected candidate pin index for single-pin `MODE_RAIL` tests.
+    pub rail_pin_sel: usize,
     /// Any probe run since the pedal was chosen (the choice is locked after that).
     pub ran: bool,
 }
@@ -71,13 +73,22 @@ impl ProbeApp {
 
     /// Starts the opt-in contention-guarded `MODE_RAIL` Rail / Reset Finder sweep on Step 2.
     pub fn start_rail_finder(&mut self) {
+        self.start_rail_finder_for(None, "Starting Rail / Reset Finder");
+    }
+
+    /// Starts a targeted `MODE_RAIL` test for the given pin mask (still clipped to safe profile masks).
+    pub fn start_rail_finder_mask(&mut self, mask: [u32; 4], label: &str) {
+        self.start_rail_finder_for(Some(mask), label);
+    }
+
+    fn start_rail_finder_for(&mut self, mask: Option<[u32; 4]>, label: &str) {
         if self.busy.is_some() {
             return;
         }
-        let ctrl = self.session.rail_ctrl();
+        let ctrl = self.session.rail_ctrl_for(mask);
         self.error = None;
         self.ran = true;
-        self.busy = Some(Busy { step: Step::Quiet, line: "Starting Rail / Reset Finder".into(), frac: None });
+        self.busy = Some(Busy { step: Step::Quiet, line: label.into(), frac: None });
         self.worker.send(Job::Run(ctrl));
     }
 
@@ -394,6 +405,7 @@ impl RigModule for ProbeApp {
             saved: None,
             copied_at: None,
             reports_dir: shell.meta.data_dir().join("reports"),
+            rail_pin_sel: 5, // GPIO_AD_B0_05 (3.3 V UI rail on TONEX One / One+)
         };
         if app.session.step == Step::Controls {
             app.name_input = "Gain".into();

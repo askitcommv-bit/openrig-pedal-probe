@@ -275,7 +275,7 @@ pub const TONEX_PLUG: Profile = Profile {
         "MIMXRT106x (528 MHz speed grade, HAB open), 32 MB SDRAM (SEMC_BR0 0x8000001B), 16 MB Winbond W25Q128JV-IM flash (FCB at 0x0000, IVT at 0x1000)",
         "I2C confirmed: LPI2C2_ALT (SD_B1_11/10) hosts 0x53 + 0x55 (24Cxx EEPROMs); LPI2C4 (AD_B0_12/13) pulled high (~3.30 V, no ACKs at rest)",
         "GPIO_B0_01 <-> GPIO_B0_13 passively coupled floating net; GPIO_AD_B0_00 is the sole weak external pull-down (~22k-68k EN/rail candidate)",
-        "v0.2.2 fixed Steps 3/4 shutdown (#148); v0.2.3 adds opt-in GPIO_AD_B0_00 toggle + pull-downs-only Rail Finder (skips pulling pulled-HIGH power-hold pins LOW)",
+        "v0.2.2 fixed Steps 3/4 shutdown (#148); v0.2.3 confirmed GPIO_AD_B0_00 is safe and raises ADC1_IN8 (GPIO_AD_B1_03) from ~0.00 V to ~1.30 V (1615); all-24 pull-downs Rail Finder still shuts off, so v0.2.4 adds targeted single-pin and half-split pull-down testing",
     ],
     reported_controls: &[],
     controls_hint: "TONEX Plug tip: test Preset Up/Down, Volume +/-, Power, and plugging/unplugging headphones or the 1/4\" input. Quiet listen automatically captures Bluetooth UART/SPI lines and resting ADC levels (battery divider or resistor-ladder buttons).",
@@ -288,7 +288,7 @@ pub const TONEX_PLUG: Profile = Profile {
     optional_drive_hi: [1 << 0, 0, 0, 0], // GPIO_AD_B0_00 (sole weak pull-down; same aux rail pin as TONEX One+)
     optional_drive_default: false,
     optional_drive_label: "Try candidate aux rail (GPIO_AD_B0_00 - sole weak pull-down)",
-    optional_drive_note: "OFF by default. Enable to test whether GPIO_AD_B0_00 wakes the buttons, audio codec, or Bluetooth (same aux rail pin as TONEX One+).",
+    optional_drive_note: "OFF by default. Confirmed safe in v0.2.3: raises ADC1_IN8 (GPIO_AD_B1_03) from ~0.00 V to ~1.30 V. Try Step 3 with this checked to see if buttons or audio wake.",
     rail_skip: [0; 4],
     rail_reset_scan: false,
     flash_seen: &[

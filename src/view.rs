@@ -313,26 +313,135 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                 )
             } else {
                 (
-                    "Optional: Rail Finder (pull-downs only)",
-                    "Safely tests external pull-downs HIGH (250 ms) at minimum drive strength (DSE=1, aborts in 20 us on contention). Skips pulling pulled-HIGH pins LOW (no Phase 2 reset pulse or all-pairs extra I2C) so battery power-hold lines stay untouched.",
+                    "Optional: Targeted Pull-Down Rail Finder (pull-downs only)",
+                    "Sweeping all pull-downs at once powered the Plug off in v0.2.3 (even without Phase 2 reset pulses). Test GPIO_AD_B0_05 alone, bisect untested halves, or pick a single pin at DSE=1 (aborts in 20 us on contention). Results combine across runs. You can also skip this and click Next to try Step 3.",
                 )
             };
             ui.label(RichText::new(rail_title).size(13.5).strong().color(theme::CYAN));
             muted(ui, rail_desc);
             ui.add_space(6.0);
-            let rail_label = if !app.session.profile.rail_reset_scan {
-                if app.session.rail_findings.is_empty() {
-                    "Run Rail Finder (pull-downs only, ~6 s)"
+            if app.session.profile.rail_reset_scan {
+                let rail_label = if app.session.rail_findings.is_empty() {
+                    "Run Rail & Reset Finder (~10 s)"
                 } else {
-                    "Run Rail Finder again"
+                    "Run Rail & Reset Finder again"
+                };
+                if secondary(ui, !busy, rail_label) {
+                    app.start_rail_finder();
                 }
-            } else if app.session.rail_findings.is_empty() {
-                "Run Rail & Reset Finder (~10 s)"
             } else {
-                "Run Rail & Reset Finder again"
-            };
-            if secondary(ui, !busy, rail_label) {
-                app.start_rail_finder();
+                let cands = app.session.pull_lo_pins();
+                let untested = app.session.untested_pull_lo_pins();
+                let mut pending_rail: Option<([u32; 4], String)> = None;
+                let short_pin = |pin: usize| -> String {
+                    let (p, b) = crate::pads::split(pin);
+                    crate::pads::pad_name(p, b).unwrap_or_else(|| crate::pads::gpio_name(p, b))
+                };
+                let pin_label = |pin: usize| -> String {
+                    let (p, b) = crate::pads::split(pin);
+                    let pad = crate::pads::pad_name(p, b).unwrap_or_else(|| "?".into());
+                    let gpio = crate::pads::gpio_name(p, b);
+                    match app.session.rail_findings.iter().find(|r| r.pin == pin && !r.active_low) {
+                        Some(r) if r.reacted => format!("{pad} ({gpio}) [REACTED]"),
+                        Some(r) if r.contention => format!("{pad} ({gpio}) [driven LOW]"),
+                        Some(_) => format!("{pad} ({gpio}) [tested]"),
+                        None => format!("{pad} ({gpio})"),
+                    }
+                };
+                if !cands.is_empty() {
+                    let status_line = if untested.is_empty() {
+                        format!("All {} pull-downs tested.", cands.len())
+                    } else if untested.len() == 1 {
+                        let pin = untested[0];
+                        let (p, b) = crate::pads::split(pin);
+                        let pad = crate::pads::pad_name(p, b).unwrap_or_else(|| "?".into());
+                        let gpio = crate::pads::gpio_name(p, b);
+                        format!("1 pull-down left untested: {pad} ({gpio}) - likely the power-off pin if earlier halves shut down.")
+                    } else {
+                        format!("{} of {} pull-downs still untested.", untested.len(), cands.len())
+                    };
+                    muted(ui, &status_line);
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if cands.contains(&5) && secondary(ui, !busy, "Test GPIO_AD_B0_05 only") {
+                            pending_rail = Some((
+                                crate::flow::Session::pin_mask(&[5]),
+                                "Testing GPIO_AD_B0_05".into(),
+                            ));
+                        }
+                        if untested.len() >= 2 {
+                            let mid = untested.len() / 2;
+                            let first = &untested[..mid];
+                            let second = &untested[mid..];
+                            if secondary(ui, !busy, &format!("First half ({} untested)", first.len())) {
+                                pending_rail = Some((
+                                    crate::flow::Session::pin_mask(first),
+                                    format!("Testing first half ({} pins)", first.len()),
+                                ));
+                            }
+                            if secondary(ui, !busy, &format!("Second half ({} untested)", second.len())) {
+                                pending_rail = Some((
+                                    crate::flow::Session::pin_mask(second),
+                                    format!("Testing second half ({} pins)", second.len()),
+                                ));
+                            }
+                        } else if untested.len() == 1 {
+                            let pin = untested[0];
+                            let pad = short_pin(pin);
+                            if secondary(ui, !busy, &format!("Test last pin ({pad})")) {
+                                pending_rail = Some((
+                                    crate::flow::Session::pin_mask(&[pin]),
+                                    format!("Testing {pad}"),
+                                ));
+                            }
+                        }
+                    });
+                    if !cands.contains(&app.rail_pin_sel) {
+                        app.rail_pin_sel = untested.first().copied().unwrap_or(cands[0]);
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let sel_text = pin_label(app.rail_pin_sel);
+                        egui::ComboBox::from_id_salt("rail_single_pin")
+                            .selected_text(sel_text)
+                            .width(ui.available_width().min(300.0))
+                            .show_ui(ui, |ui| {
+                                for &pin in &cands {
+                                    ui.selectable_value(&mut app.rail_pin_sel, pin, pin_label(pin));
+                                }
+                            });
+                        if secondary(ui, !busy, "Test selected pin") {
+                            let pin = app.rail_pin_sel;
+                            let pad = short_pin(pin);
+                            pending_rail = Some((
+                                crate::flow::Session::pin_mask(&[pin]),
+                                format!("Testing {pad}"),
+                            ));
+                        }
+                    });
+                    if untested.len() >= 2 {
+                        ui.add_space(4.0);
+                        let (lbl, status) = if untested.len() < cands.len() {
+                            (
+                                format!("Test all {} untested", untested.len()),
+                                format!("Testing {} untested pull-downs", untested.len()),
+                            )
+                        } else {
+                            (
+                                format!("All {} pull-downs (powered off in v0.2.3)", cands.len()),
+                                format!("Testing all {} pull-downs", cands.len()),
+                            )
+                        };
+                        if secondary(ui, !busy, &lbl) {
+                            pending_rail = Some((crate::flow::Session::pin_mask(&untested), status));
+                        }
+                    }
+                } else {
+                    muted(ui, "No external pull-down pins were found in Quiet listen.");
+                }
+                if let Some((mask, label)) = pending_rail {
+                    app.start_rail_finder_mask(mask, &label);
+                }
             }
             if !app.session.extra_i2c.is_empty() {
                 ui.add_space(6.0);

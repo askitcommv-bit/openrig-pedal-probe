@@ -241,11 +241,12 @@ impl Session {
         }
     }
 
-    pub fn rail_ctrl(&mut self) -> Ctrl {
+    pub fn rail_ctrl_for(&mut self, override_mask: Option<[u32; 4]>) -> Ctrl {
         let drive_hi = self.active_drive_hi();
         let mut rail_mask = [0u32; 4];
         for p in 0..4 {
-            rail_mask[p] = self.profile.watch[p] & !self.profile.rail_skip[p] & !drive_hi[p];
+            let req = override_mask.map_or(self.profile.watch[p], |m| m[p]);
+            rail_mask[p] = req & self.profile.watch[p] & !self.profile.rail_skip[p] & !drive_hi[p];
         }
         Ctrl {
             mode: abi::MODE_RAIL,
@@ -257,6 +258,44 @@ impl Session {
             flags: if self.profile.rail_reset_scan { 0 } else { abi::FLAG_RAIL_NO_RESET },
             rail_mask,
         }
+    }
+
+    /// Builds a 4-word GPIO bitmask for the given pin indices (`0..128`).
+    pub fn pin_mask(pins: &[usize]) -> [u32; 4] {
+        let mut m = [0u32; 4];
+        for &pin in pins {
+            if pin < crate::abi::PINS {
+                m[pin / 32] |= 1u32 << (pin % 32);
+            }
+        }
+        m
+    }
+
+    /// Sorted external pull-down candidate pin indices from the last Quiet listen,
+    /// filtered by `watch`, `!rail_skip`, `!active_drive_hi`, and `!pull_hi`.
+    pub fn pull_lo_pins(&self) -> Vec<usize> {
+        let Some(pm) = self.pull_map.as_ref() else {
+            return Vec::new();
+        };
+        let drive_hi = self.active_drive_hi();
+        let mut out = Vec::new();
+        for (p, &dh) in drive_hi.iter().enumerate() {
+            let cand = pm.pull_lo[p] & !pm.pull_hi[p] & self.profile.watch[p] & !self.profile.rail_skip[p] & !dh;
+            for b in 0..32u32 {
+                if cand & (1u32 << b) != 0 && crate::pads::pad_name(p, b).is_some() {
+                    out.push(p * 32 + b as usize);
+                }
+            }
+        }
+        out
+    }
+
+    /// External pull-down candidate pin indices not yet present in `rail_findings` (`!active_low`).
+    pub fn untested_pull_lo_pins(&self) -> Vec<usize> {
+        self.pull_lo_pins()
+            .into_iter()
+            .filter(|&pin| !self.rail_findings.iter().any(|r| r.pin == pin && !r.active_low))
+            .collect()
     }
 
     pub fn flash_ctrl(&mut self) -> Ctrl {
@@ -371,8 +410,28 @@ impl Session {
 
     pub fn on_rail(&mut self, out: &RunOut) {
         self.note_run(out);
-        self.extra_i2c = ExtraI2cFinding::from_res(&out.res);
-        self.rail_findings = RailFinding::from_res_with_log(&out.res, &out.log);
+        let extra = ExtraI2cFinding::from_res(&out.res);
+        let found = RailFinding::from_res_with_log(&out.res, &out.log);
+        if self.profile.rail_reset_scan {
+            self.extra_i2c = extra;
+            self.rail_findings = found;
+        } else {
+            if !extra.is_empty() {
+                self.extra_i2c = extra;
+            }
+            for rf in found {
+                if let Some(slot) = self
+                    .rail_findings
+                    .iter_mut()
+                    .find(|x| x.pin == rf.pin && x.active_low == rf.active_low)
+                {
+                    *slot = rf;
+                } else {
+                    self.rail_findings.push(rf);
+                }
+            }
+            self.rail_findings.sort_by_key(|x| (x.active_low, x.pin));
+        }
     }
 
     pub fn on_flash(&mut self, out: &RunOut) {
@@ -603,10 +662,95 @@ mod tests {
         use crate::profile::{TONEX_ONE_PLUS, TONEX_PLUG};
         for p in [&TONEX_PLUG, &TONEX_PEDAL, &TONEX_ONE, &TONEX_ONE_PLUS] {
             let mut s = ready(p);
-            let ctrl = s.rail_ctrl();
+            let ctrl = s.rail_ctrl_for(None);
             let no_reset = (ctrl.flags & abi::FLAG_RAIL_NO_RESET) != 0;
             assert_eq!(no_reset, !p.rail_reset_scan, "{}", p.id);
         }
+    }
+
+    #[test]
+    fn rail_ctrl_for_masks_candidates_and_merges_subset_findings() {
+        use crate::profile::TONEX_PLUG;
+        let mut s = ready(&TONEX_PLUG);
+        s.optional_drive = true; // GPIO_AD_B0_00 (pin 0)
+        let mut q = quiet_res();
+        q.pull_lo[0] = (1 << 0) | (1 << 2) | (1 << 5);
+        q.pull_lo[1] = 1 << 0; // pin 32
+        s.on_quiet(&run(q));
+        assert_eq!(s.pull_lo_pins(), vec![2, 5, 32]);
+        assert_eq!(s.untested_pull_lo_pins(), vec![2, 5, 32]);
+
+        let sub = Session::pin_mask(&[0, 5, 32]);
+        let ctrl = s.rail_ctrl_for(Some(sub));
+        assert_ne!(ctrl.flags & abi::FLAG_RAIL_NO_RESET, 0);
+        // pin 0 is active_drive_hi so it must be cleared from rail_mask
+        assert_eq!(ctrl.rail_mask[0], 1 << 5);
+        assert_eq!(ctrl.rail_mask[1], 1 << 0);
+        assert_eq!(ctrl.rail_mask[2], 0);
+        assert_eq!(ctrl.rail_mask[3], 0);
+
+        let mut r1 = quiet_res();
+        r1.mode = abi::MODE_RAIL;
+        r1.rails.push(crate::abi::RailProbe {
+            pin: 5,
+            flags: 1,
+            adc_ch: 0xFF,
+            i2c_new_bus: 0xFF,
+            i2c_new_addr: 0,
+            i2c_new_cnt: 0,
+            burst_pin: 0xFF,
+            adc_before: 0,
+            adc_after: 0,
+            burst_edges: 0,
+            burst_min_gap: u32::MAX,
+            rose: [0; 4],
+            fell: [0; 4],
+        });
+        s.on_rail(&run(r1));
+        assert_eq!(s.rail_findings.len(), 1);
+        assert_eq!(s.rail_findings[0].pin, 5);
+        assert_eq!(s.untested_pull_lo_pins(), vec![2, 32]);
+
+        let mut r2 = quiet_res();
+        r2.mode = abi::MODE_RAIL;
+        r2.rails.push(crate::abi::RailProbe {
+            pin: 2,
+            flags: 2,
+            adc_ch: 0xFF,
+            i2c_new_bus: 0xFF,
+            i2c_new_addr: 0,
+            i2c_new_cnt: 0,
+            burst_pin: 0xFF,
+            adc_before: 0,
+            adc_after: 0,
+            burst_edges: 0,
+            burst_min_gap: u32::MAX,
+            rose: [0; 4],
+            fell: [0; 4],
+        });
+        r2.rails.push(crate::abi::RailProbe {
+            pin: 5,
+            flags: 1 | 4,
+            adc_ch: 8,
+            i2c_new_bus: 0xFF,
+            i2c_new_addr: 0,
+            i2c_new_cnt: 0,
+            burst_pin: 0xFF,
+            adc_before: 5,
+            adc_after: 1615,
+            burst_edges: 0,
+            burst_min_gap: u32::MAX,
+            rose: [0; 4],
+            fell: [0; 4],
+        });
+        s.on_rail(&run(r2));
+        // Merged and sorted by (active_low, pin); pin 5 updated to reacted.
+        assert_eq!(s.rail_findings.len(), 2);
+        assert_eq!(s.rail_findings[0].pin, 2);
+        assert!(s.rail_findings[0].contention);
+        assert_eq!(s.rail_findings[1].pin, 5);
+        assert!(s.rail_findings[1].reacted);
+        assert_eq!(s.untested_pull_lo_pins(), vec![32]);
     }
 
     #[test]

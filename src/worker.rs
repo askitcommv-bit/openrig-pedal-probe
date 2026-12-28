@@ -192,17 +192,33 @@ impl Backend for UsbBackend {
         }
         let listen = ctrl.mode == abi::MODE_LISTEN;
         let rail = ctrl.mode == abi::MODE_RAIL;
+        let rail_no_reset = rail && (ctrl.flags & abi::FLAG_RAIL_NO_RESET != 0);
+        let rail_cands: u32 = ctrl.rail_mask.iter().map(|w| w.count_ones()).sum();
         let start = Instant::now();
         // The probe measures its clock (10 ms), settles rails (20-80 ms), and optionally runs pull/net/I2C scans.
         let extra_ms = if ctrl.flags & (abi::FLAG_NET_SCAN | abi::FLAG_I2C_SCAN) != 0 { 220 } else { 90 };
         let busy_for = if listen {
             Duration::from_millis(ctrl.window_ms as u64 + extra_ms)
+        } else if rail_no_reset {
+            Duration::from_millis((500 + u64::from(rail_cands) * 320).min(9000))
         } else if rail {
             Duration::from_secs(9)
         } else {
             Duration::from_secs(2)
         };
-        let give_up = busy_for + if listen { Duration::from_secs(20) } else if rail { Duration::from_secs(55) } else { Duration::from_secs(120) };
+        let give_up = busy_for
+            + if listen || (rail_no_reset && rail_cands <= 14) {
+                Duration::from_secs(20)
+            } else if rail {
+                Duration::from_secs(55)
+            } else {
+                Duration::from_secs(120)
+            };
+        let rail_msg = if rail_no_reset {
+            "Running Pull-Down Rail Finder (watch LEDs)"
+        } else {
+            "Running Rail / Reset Finder (watch screen/LEDs)"
+        };
         loop {
             let t = start.elapsed();
             if t < busy_for {
@@ -210,13 +226,13 @@ impl Backend for UsbBackend {
                     let left = busy_for.saturating_sub(t).as_secs_f32();
                     progress(format!("Listening: {left:.1} s left"), Some(t.as_secs_f32() / busy_for.as_secs_f32()));
                 } else if rail {
-                    progress(format!("Running Rail / Reset Finder (watch screen/LEDs): {:.0} s", t.as_secs_f32()), None);
+                    progress(format!("{rail_msg}: {:.0} s", t.as_secs_f32()), None);
                 }
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
             if rail {
-                progress(format!("Running Rail / Reset Finder (watch screen/LEDs): {:.0} s", t.as_secs_f32()), None);
+                progress(format!("{rail_msg}: {:.0} s", t.as_secs_f32()), None);
             } else if !listen {
                 progress(format!("Reading the flash layout (read only): {:.0} s", t.as_secs_f32()), None);
             } else {
