@@ -314,7 +314,7 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
             } else {
                 (
                     "Optional: Targeted Pull-Down Rail Finder (pull-downs only)",
-                    "Sweeping all pull-downs at once powered the Plug off in v0.2.3 (even without Phase 2 reset pulses). Test GPIO_AD_B0_05 alone, bisect untested halves, or pick a single pin at DSE=1 (aborts in 20 us on contention). Results combine across runs. You can also skip this and click Next to try Step 3.",
+                    "Tests external pull-down pins at DSE=1 (aborts in 20 us on contention) with clean USB detach on return (fw 0.3.4). Start with Dry run (0 pins) or GPIO_AD_B0_00 (known safe), then bisect halves or pick any single pin. Results combine across runs.",
                 )
             };
             ui.label(RichText::new(rail_title).size(13.5).strong().color(theme::CYAN));
@@ -363,10 +363,16 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                     muted(ui, &status_line);
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
-                        if cands.contains(&5) && secondary(ui, !busy, "Test GPIO_AD_B0_05 only") {
+                        if secondary(ui, !busy, "Dry run (0 pins - check USB)") {
                             pending_rail = Some((
-                                crate::flow::Session::pin_mask(&[5]),
-                                "Testing GPIO_AD_B0_05".into(),
+                                [0; 4],
+                                "Testing Rail Finder USB return (0 pins)".into(),
+                            ));
+                        }
+                        if cands.contains(&0) && secondary(ui, !busy, "Test GPIO_AD_B0_00 (safe)") {
+                            pending_rail = Some((
+                                crate::flow::Session::pin_mask(&[0]),
+                                "Testing GPIO_AD_B0_00".into(),
                             ));
                         }
                         if untested.len() >= 2 {
@@ -449,6 +455,10 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
                 for ex in &app.session.extra_i2c {
                     ui.label(RichText::new(format!("    {}", ex.describe())).size(11.5).color(theme::MUTED).monospace());
                 }
+            }
+            if app.session.rail_dry_run_ok && app.session.rail_findings.is_empty() {
+                ui.add_space(6.0);
+                line(ui, "✓", theme::OK, "Rail Finder USB dry run returned cleanly (0 pins driven).");
             }
             if !app.session.rail_findings.is_empty() {
                 ui.add_space(6.0);

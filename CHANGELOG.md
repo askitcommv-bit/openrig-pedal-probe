@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.5 (2026-12-30)
+
+- **Clean USB detach before ROM re-entry (`fw 0.3.4`, same ABI `6`, `#148`):** Fixed why fast (`< 1 s`) `MODE_RAIL` runs on TONEX Plug (single-pin tests finishing in 60-370 ms, or half-splits hitting 20 us contention) timed out with "The probe didn't come back" even while the unit remained powered on. `back_to_rom()` now waits 150 ms so the host always closes its prior SDP HID handle (`jump_and_run` sleeps 80 ms), then clears `USB1_USBCMD_RS` (guarded by `CCM_CCGR6` USBOH3 clock gate) for 150 ms before calling `tree->runBootloader(&arg)` so Windows, macOS, Linux, and Android always see a clean USB disconnect and fresh re-enumeration.
+- **Aligned `rail_find()` ADC init order with `listen()` (`fw 0.3.4`):** Initializes `ADC1`/`ADC2` after `scan_i2c_buses()` and `scan_pad_pulls()`, matching `listen()`'s proven setup order on TONEX Plug.
+- **TONEX Plug Step 2 dry-run & safe-pin quick buttons + USB PID `1963:00D5` (`#148`):** Added a `Dry run (0 pins - check USB)` button (to verify clean `MODE_RAIL` USB return with zero pins driven) and `Test GPIO_AD_B0_00 (safe)` button (replacing `Test GPIO_AD_B0_05 only`), defaulted single-pin selection to `GPIO_AD_B0_00`, bumped `rail_no_reset` initial wait floor to `750 ms`, registered `1963:00D5` (`IK Multimedia TONEX Plug`), and recorded `@MickyP73`'s `1.0.10` findings (`GPIO_B1_02` Power button, `CYBT-343026-01` BT module).
+
 ## v0.2.4 (2026-12-28)
 
 - **TONEX Plug targeted pull-down & bisection Rail Finder (`#148`, same fw `0.3.3`, ABI `6`):** Because sweeping all 24 strong pull-downs HIGH still powers the TONEX Plug off in `v0.2.3` (even with `FLAG_RAIL_NO_RESET`), Step 2 on `rail_reset_scan = false` profiles now offers safe subset and single-pin `MODE_RAIL` runs using ABI 6's existing `rail_mask`: quick **`Test GPIO_AD_B0_05 only`**, **`First half` / `Second half` (untested)** bisection buttons, a **`Single pin`** dropdown (marking already-tested/reacted pins), and scaled wait/timeout durations for small pull-down subsets (`busy_for` scales with candidate count; `20 s` fail-fast margin when `<= 14` pins). Results merge into `rail_findings` across runs, and Step 2 notes you can skip straight to Step 3 with `GPIO_AD_B0_00` enabled.

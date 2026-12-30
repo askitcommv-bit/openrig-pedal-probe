@@ -405,7 +405,7 @@ impl RigModule for ProbeApp {
             saved: None,
             copied_at: None,
             reports_dir: shell.meta.data_dir().join("reports"),
-            rail_pin_sel: 5, // GPIO_AD_B0_05 (3.3 V UI rail on TONEX One / One+)
+            rail_pin_sel: 0, // GPIO_AD_B0_00 (safe aux rail candidate on TONEX Plug / One+)
         };
         if app.session.step == Step::Controls {
             app.name_input = "Gain".into();

@@ -104,6 +104,8 @@ pub struct Session {
     pub i2c_peeks: Vec<I2cPeekFinding>,
     pub extra_i2c: Vec<ExtraI2cFinding>,
     pub rail_findings: Vec<RailFinding>,
+    /// True once a 0-pin `MODE_RAIL` dry run returned cleanly over USB.
+    pub rail_dry_run_ok: bool,
     /// Whether the profile's optional verified rail enable (`optional_drive_hi`) is active.
     pub optional_drive: bool,
     /// What moved on its own during the quiet listen.
@@ -139,6 +141,7 @@ impl Session {
             i2c_peeks: Vec::new(),
             extra_i2c: Vec::new(),
             rail_findings: Vec::new(),
+            rail_dry_run_ok: false,
             optional_drive: profile.optional_drive_default,
             quiet: None,
             screen: None,
@@ -412,6 +415,9 @@ impl Session {
         self.note_run(out);
         let extra = ExtraI2cFinding::from_res(&out.res);
         let found = RailFinding::from_res_with_log(&out.res, &out.log);
+        if found.is_empty() {
+            self.rail_dry_run_ok = true;
+        }
         if self.profile.rail_reset_scan {
             self.extra_i2c = extra;
             self.rail_findings = found;
@@ -751,6 +757,13 @@ mod tests {
         assert_eq!(s.rail_findings[1].pin, 5);
         assert!(s.rail_findings[1].reacted);
         assert_eq!(s.untested_pull_lo_pins(), vec![32]);
+
+        let mut r0 = quiet_res();
+        r0.mode = abi::MODE_RAIL;
+        assert!(!s.rail_dry_run_ok);
+        s.on_rail(&run(r0));
+        assert!(s.rail_dry_run_ok);
+        assert_eq!(s.rail_findings.len(), 2);
     }
 
     #[test]

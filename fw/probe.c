@@ -106,7 +106,23 @@ static void dcache_clean(void) {
     __asm__ volatile("isb" ::: "memory");
 }
 
-static void back_to_rom(void) {
+static void delay_cycles(uint32_t cyc) {
+    uint32_t t0 = DWT_CYCCNT;
+    while ((uint32_t)(DWT_CYCCNT - t0) < cyc) {}
+}
+
+static void back_to_rom(uint32_t cpu_hz) {
+    /* Guard fast (< 1 s) runs (such as single-pin MODE_RAIL) against re-entering the boot ROM
+     * before the host closes its prior SDP HID handle (~80 ms after JUMP_ADDRESS), then cleanly
+     * detach USB1 D+ for 150 ms so Windows/macOS/Linux/Android always re-enumerates fresh. */
+    uint32_t ms = cpu_hz / 1000u;
+    if (ms > 0u) {
+        delay_cycles(ms * 150u);
+        if (CCM_CCGR6 & 3u) {
+            USB1_USBCMD &= ~USB_USBCMD_RS;
+            delay_cycles(ms * 150u);
+        }
+    }
     SYST_CSR = 0u;
     dcache_clean();
     (void)wdog_set(0u, 1u);
@@ -187,11 +203,6 @@ static void adc_init(uint32_t base) {
     ADC_GC(base) = (1u << 0) | (1u << 5);
     ADC_GC(base) |= 1u << 7; /* calibrate */
     for (uint32_t t = 0; t < 200000u && (ADC_GC(base) & (1u << 7)); t++) {}
-}
-
-static void delay_cycles(uint32_t cyc) {
-    uint32_t t0 = DWT_CYCCNT;
-    while ((uint32_t)(DWT_CYCCNT - t0) < cyc) {}
 }
 
 /* Pad settings for strictly input-mode pull classification and open-drain I2C:
@@ -951,13 +962,7 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
     uint32_t driven = d[0] | d[1] | d[2] | d[3];
     delay_cycles(driven ? (r->cpu_hz / 1000u) * 80u : (r->cpu_hz / 50u));
 
-    if (adc_mask) {
-        CCM_CCGR1 |= (3u << 16) | (3u << 8);
-        if (adc_mask & 0xFFFFu) adc_init(ADC1_BASE);
-        if (adc_mask >> 16) adc_init(ADC2_BASE);
-    }
-
-    /* Baseline I2C scan before pull tests. */
+    /* Baseline I2C scan before pull tests (matches listen() setup order). */
     scan_i2c_buses(r->cpu_hz, r, 0);
     uint32_t base_i2c[PROBE_I2C_BUSES][4];
     for (uint32_t i = 0; i < PROBE_I2C_BUSES; i++) {
@@ -979,6 +984,13 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
         uint32_t phi_allow[4];
         for (uint32_t p = 0; p < 4u; p++) phi_allow[p] = phi[p] & allow[p];
         scan_extra_i2c_pairs(phi_allow, r->cpu_hz, r);
+    }
+
+    /* Initialize ADCs after I2C/pull scans (same proven order as listen()). */
+    if (adc_mask) {
+        CCM_CCGR1 |= (3u << 16) | (3u << 8);
+        if (adc_mask & 0xFFFFu) adc_init(ADC1_BASE);
+        if (adc_mask >> 16) adc_init(ADC2_BASE);
     }
 
     /* Baseline ADCs (after 3 ms settle). */
@@ -1531,6 +1543,6 @@ int main(void) {
     __asm__ volatile("dsb" ::: "memory");
     r->magic = PROBE_RES_MAGIC;
     __asm__ volatile("dsb" ::: "memory");
-    back_to_rom();
+    back_to_rom(r->cpu_hz);
     return 0;
 }

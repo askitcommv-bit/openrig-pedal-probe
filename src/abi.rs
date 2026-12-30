@@ -3,7 +3,7 @@
 
 pub const ABI: u32 = 6;
 /// The probe firmware this app carries (`PROBE_FW_VERSION` in `fw/probe_abi.h`).
-pub const FW_VERSION: u32 = 0x0000_0303;
+pub const FW_VERSION: u32 = 0x0000_0304;
 pub const IMAGE_ADDR: u32 = 0x2000_0000;
 pub const CTRL_ADDR: u32 = 0x2023_0000;
 pub const RES_ADDR: u32 = 0x2023_1000;

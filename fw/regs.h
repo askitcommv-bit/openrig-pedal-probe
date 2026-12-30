@@ -23,7 +23,12 @@
 #define CCM_CCGR1    REG32(0x400FC06Cu)
 #define CCM_CCGR2    REG32(0x400FC070u)
 #define CCM_CCGR3    REG32(0x400FC074u)
+#define CCM_CCGR6    REG32(0x400FC080u)
 #define CCM_CSCMR1   REG32(0x400FC01Cu)
+
+/* USB1 OTG controller (used to cleanly detach D+ before re-entering ROM SDP) */
+#define USB1_USBCMD    REG32(0x402E0140u)
+#define USB_USBCMD_RS  (1u << 0)
 
 /* Pads: mux registers run EMC_00..41, AD_B0_00..15, AD_B1_00..15, B0_00..15, B1_00..15,
  * SD_B0_00..05, SD_B1_00..11 from 0x401F8014; each pad's settings register is 0x1F0 above. */
