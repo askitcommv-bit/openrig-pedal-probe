@@ -120,8 +120,8 @@ static void back_to_rom(uint32_t cpu_hz) {
         delay_cycles(ms * 150u);
         if (CCM_CCGR6 & 3u) {
             USB1_USBCMD &= ~USB_USBCMD_RS;
-            delay_cycles(ms * 150u);
         }
+        delay_cycles(ms * 150u);
     }
     SYST_CSR = 0u;
     dcache_clean();
@@ -226,11 +226,18 @@ static void scan_pad_pulls(const uint32_t m[4], uint32_t cpu_hz, uint32_t pull_h
                            uint32_t pull_lo[4], int apply_float_pu, uint32_t adc_mask,
                            uint32_t out_saved[4][32]) {
     uint32_t saved_pad[4][32];
+    uint32_t pre_lvl[4];
     uint32_t settle = cpu_hz / 2000u; /* 0.5 ms */
 
+    /* Snapshot every port's resting level before mutating any SW_PAD_CTL so cross-port
+     * passively coupled traces cannot contaminate higher ports' pre_lvl readings. */
     for (uint32_t p = 0; p < 4u; p++) {
+        pre_lvl[p] = FGPIO_PSR(p) & m[p];
         pull_hi[p] = 0u;
         pull_lo[p] = 0u;
+    }
+
+    for (uint32_t p = 0; p < 4u; p++) {
         for (uint32_t b = 0; b < 32u; b++) {
             if (!(m[p] & (1u << b))) continue;
             uint32_t mux = pad_mux(p, b);
@@ -238,25 +245,46 @@ static void scan_pad_pulls(const uint32_t m[4], uint32_t cpu_hz, uint32_t pull_h
             uint32_t v = REG32(PAD_OF(mux));
             saved_pad[p][b] = v;
             if (out_saved) out_saved[p][b] = v;
-            REG32(PAD_OF(mux)) = PAD_PD_100K;
-        }
-    }
-    delay_cycles(settle);
-    for (uint32_t p = 0; p < 4u; p++) {
-        pull_hi[p] = FGPIO_PSR(p) & m[p];
-    }
-
-    for (uint32_t p = 0; p < 4u; p++) {
-        for (uint32_t b = 0; b < 32u; b++) {
-            if (!(m[p] & (1u << b))) continue;
-            uint32_t mux = pad_mux(p, b);
-            if (!mux) continue;
             REG32(PAD_OF(mux)) = PAD_PU_47K;
         }
     }
     delay_cycles(settle);
     for (uint32_t p = 0; p < 4u; p++) {
         pull_lo[p] = (~FGPIO_PSR(p)) & m[p];
+    }
+
+    /* Run 100k pull-down SECOND (1.5 ms) so every floating pad discharges back to 0 V before
+     * restoring i.MX RT106x's default 0x10B0 bus keeper (otherwise the keeper latches floating
+     * pads permanently HIGH at 3.3 V, tripping battery-powered shutdown lines on TONEX Plug). */
+    for (uint32_t p = 0; p < 4u; p++) {
+        for (uint32_t b = 0; b < 32u; b++) {
+            if (!(m[p] & (1u << b))) continue;
+            uint32_t mux = pad_mux(p, b);
+            if (!mux) continue;
+            REG32(PAD_OF(mux)) = PAD_PD_100K;
+        }
+    }
+    delay_cycles(settle * 3u);
+    for (uint32_t p = 0; p < 4u; p++) {
+        pull_hi[p] = FGPIO_PSR(p) & m[p];
+    }
+
+    if (!apply_float_pu) {
+        /* Recharge only floating pads that rested HIGH before the scan so bus keepers restore
+         * each floating pad's exact pre-scan state (LOW -> LOW, HIGH -> HIGH). */
+        int any_hi = 0;
+        for (uint32_t p = 0; p < 4u; p++) {
+            uint32_t restore_hi = (m[p] & ~pull_hi[p] & ~pull_lo[p]) & pre_lvl[p];
+            if (p == 0u && adc_mask) restore_hi &= ~GPIO1_ADC_MASK;
+            for (uint32_t b = 0; b < 32u; b++) {
+                if (!(restore_hi & (1u << b))) continue;
+                uint32_t mux = pad_mux(p, b);
+                if (!mux) continue;
+                REG32(PAD_OF(mux)) = PAD_PU_47K;
+                any_hi = 1;
+            }
+        }
+        if (any_hi) delay_cycles(settle);
     }
 
     for (uint32_t p = 0; p < 4u; p++) {
@@ -362,6 +390,10 @@ static void scan_net_coupling(const uint32_t m[4], const uint32_t pull_hi[4],
             delay_cycles(pair_wait);
         }
     }
+
+    /* Ensure the last floating pad tested fully discharges under 100k PD before restoring
+     * saved SW_PAD_CTL (0x10B0 bus keeper). */
+    delay_cycles(settle * 3u);
 
     /* Restore all pads before checking weak-pull-down trigger reactions. */
     for (uint32_t p = 0; p < 4u; p++) {
@@ -772,7 +804,19 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     r->polls = polls;
     r->adc_rounds = adc_rounds;
     if (float_pu_applied) {
-        /* Restore original SW_PAD_CTL so 47k float pull-ups never persist across ROM handoff. */
+        /* Discharge floating pads to 0 V before restoring SW_PAD_CTL so bus keepers never latch
+         * floating pads HIGH across ROM handoff. */
+        for (uint32_t p = 0; p < 4u; p++) {
+            for (uint32_t b = 0; b < 32u; b++) {
+                if (!(m[p] & (1u << b))) continue;
+                uint32_t mux = pad_mux(p, b);
+                if (!mux) continue;
+                if (REG32(PAD_OF(mux)) == PAD_PU_47K) {
+                    REG32(PAD_OF(mux)) = PAD_PD_100K;
+                }
+            }
+        }
+        delay_cycles((r->cpu_hz / 2000u) * 3u); /* 1.5 ms */
         for (uint32_t p = 0; p < 4u; p++) {
             for (uint32_t b = 0; b < 32u; b++) {
                 if (!(m[p] & (1u << b))) continue;

@@ -423,14 +423,16 @@ pub fn i2c_addr_hint(addr: u8) -> &'static str {
         0x10 => "AK4619VN audio codec (as on ToneX One) or compatible",
         0x11..=0x13 => "AKM audio codec (alt addr)",
         0x18 => "TI TLV320AIC audio codec",
-        0x1A | 0x1B => "Wolfson/Cirrus audio codec (WM8731 / CS42xx)",
+        0x1A => "Renesas/Dialog DA7218 (TONEX Plug) or Wolfson/Cirrus audio codec",
+        0x1B => "Wolfson/Cirrus audio codec (WM8731 / CS42xx)",
         0x2C => "digital pot / front-panel I2C slave (seen on TONEX Pedal LPI2C3)",
         0x3C | 0x3D => "SSD1306 / SH1106 OLED display",
         0x4A => "TI PCM1863 ADC (as on full-size TONEX Pedal)",
         0x4B => "TI PCM186x ADC (alt addr)",
         0x4C => "TI PCM1789 DAC (as on full-size TONEX Pedal)",
         0x4D => "TI PCM1789 DAC (alt addr)",
-        0x50..=0x57 => "24Cxx I2C EEPROM",
+        0x55 => "TI BQ27220 battery fuel gauge (TONEX Plug) or 24Cxx I2C EEPROM",
+        0x50..=0x54 | 0x56..=0x57 => "24Cxx I2C EEPROM",
         _ => "",
     }
 }

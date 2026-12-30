@@ -12,7 +12,7 @@
 #include <stddef.h>
 
 #define PROBE_ABI          6u
-#define PROBE_FW_VERSION   0x00000304u /* 0.3.4 */
+#define PROBE_FW_VERSION   0x00000305u /* 0.3.5 */
 
 /* Where things live. The image runs from DTCM like the ToneX One probes did; the control block,
  * results and log sit in OCRAM2 above 0x2022_0000, which the boot ROM leaves alone in SDP mode. */

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.6 (2026-12-30)
+
+- **Fixed `scan_pad_pulls()` bus-keeper latch shutdown on TONEX Plug (`fw 0.3.5`, same ABI `6`, `#148`):** Root-caused why every `MODE_RAIL` run on TONEX Plug (even the `v0.2.5` 0-pin dry run!) physically powered off the unit while `Step 2 Quiet listen` succeeded: `scan_pad_pulls()` previously tested `PAD_PD_100K` first and `PAD_PU_47K` second, then immediately restored i.MX RT1061's default `0x10B0` bus keeper while all ~80 floating pads were still charged to 3.3 V (permanently latching the Plug's floating shutdown pin HIGH across `runBootloader()`). `Step 2 Quiet listen` only survived because `scan_net_coupling()` immediately discharged floating pads back to 0 V, whereas `MODE_RAIL` never calls `scan_net_coupling()`. `scan_pad_pulls()` now captures pre-scan levels, tests `PAD_PU_47K` first, discharges all floating pads with `PAD_PD_100K` (1.5 ms) second, and restores each floating pad's exact pre-scan state before re-enabling bus keepers. Applied the same pre-discharge before `float_saved` restore in `listen()` and made `back_to_rom()`'s second 150 ms dwell unconditional.
+- **Complete TONEX Plug BOM & I2C hints (`#148`):** Updated `i2c_addr_hint()` to identify `0x1A` (`Renesas/Dialog DA7218` audio codec) and `0x55` (`TI BQ27220` battery fuel gauge) and updated `TONEX_PLUG` hardware notes with the full `IK202-202-1-04` teardown BOM (`MIMXRT1061DVL6B`, `DA7218`, `OPA1679`, `CYBT-343026-01`, `BQ27220`, `BQ25185`, `PAM2306DAA`).
+
 ## v0.2.5 (2026-12-30)
 
 - **Clean USB detach before ROM re-entry (`fw 0.3.4`, same ABI `6`, `#148`):** Fixed why fast (`< 1 s`) `MODE_RAIL` runs on TONEX Plug (single-pin tests finishing in 60-370 ms, or half-splits hitting 20 us contention) timed out with "The probe didn't come back" even while the unit remained powered on. `back_to_rom()` now waits 150 ms so the host always closes its prior SDP HID handle (`jump_and_run` sleeps 80 ms), then clears `USB1_USBCMD_RS` (guarded by `CCM_CCGR6` USBOH3 clock gate) for 150 ms before calling `tree->runBootloader(&arg)` so Windows, macOS, Linux, and Android always see a clean USB disconnect and fresh re-enumeration.

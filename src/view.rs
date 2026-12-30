@@ -314,7 +314,7 @@ fn quiet(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
             } else {
                 (
                     "Optional: Targeted Pull-Down Rail Finder (pull-downs only)",
-                    "Tests external pull-down pins at DSE=1 (aborts in 20 us on contention) with clean USB detach on return (fw 0.3.4). Start with Dry run (0 pins) or GPIO_AD_B0_00 (known safe), then bisect halves or pick any single pin. Results combine across runs.",
+                    "Tests external pull-down pins at DSE=1 (aborts in 20 us on contention) with bus-keeper discharge + clean USB detach (fw 0.3.5). Start with Dry run (0 pins) or GPIO_AD_B0_00 (safe), then First half / Second half or any single pin. Results combine across runs.",
                 )
             };
             ui.label(RichText::new(rail_title).size(13.5).strong().color(theme::CYAN));
