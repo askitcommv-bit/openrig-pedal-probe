@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.8 (2026-12-31)
+
+- **Eliminate false `ADC1_IN11 (GPIO_AD_B1_06)` RC-drift hits on TONEX Plug (`#148`, same fw `0.3.6`, ABI `6`):** When `All floating` or `GPIO1` 47k pull-ups are enabled on knobless `!float_pullup` profiles (`TONEX_PLUG`), `listen_ctrl()` now sets `adc_mask = 0` on Step 3 and Step 4 so slow RC charging drift on pulled-up floating ADC pins (such as `LPUART3_TX` on `GPIO_AD_B1_06` drifting `3902-4077`) cannot emit false ADC detections, while all 32 `GPIO1` pins remain monitored digitally at 6.7 MHz.
+- **TONEX Plug control list cleanup (`#148`):** Removed `"Input plug (insert / remove)"` (teardown photos confirmed the swivel 1/4" plug is hard-wired on a 2-pin JST cable with no insert-detect switch).
+
 ## v0.2.7 (2026-12-31)
 
 - **Selective opt-in floating-pin 47k pull-ups for Step 3 / Step 4 (`fw 0.3.6`, same ABI `6`, `#148`):** Two TONEX Plug units (`@MickyP73` and `@mpeskett88`) confirmed `GPIO_AD_B0_00` (`ADC1_IN8 ~1.32 V`) is a sense rail rather than a button ladder, meaning the side buttons are active-LOW on floating pads. `MODE_LISTEN` with `PROBE_FLAG_FLOAT_PULLUP` now honors `Ctrl.rail_mask[4]` as an optional per-pin float-pullup mask (`[0; 4]` keeps the exact legacy non-ADC behavior on ToneX One / TONEX Pedal / TONEX One+; non-zero selects specific floating pads including floating `GPIO1` ADC pads on knobless boards) and explicitly tracks and discharges (`PAD_PD_100K` for 1.5 ms) every pulled-up pad before restoring `SW_PAD_CTL` (`0x10B0` bus keeper). Step 3 and Step 4 on `TONEX_PLUG` now offer `Off (safe)`, `All floating`, and per-port `GPIO1..4` pull-up choices.

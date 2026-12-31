@@ -259,6 +259,7 @@ impl Session {
 
     pub fn listen_ctrl(&mut self, window_ms: u32) -> Ctrl {
         let mut rail_mask = [0u32; 4];
+        let mut adc_mask = self.profile.adc_mask;
         let flags = match self.step {
             Step::Quiet => abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK | abi::FLAG_NET_SCAN,
             Step::Sanity | Step::Controls => {
@@ -268,15 +269,20 @@ impl Session {
                     FloatPullupMode::All => {
                         f |= abi::FLAG_FLOAT_PULLUP;
                         // Profiles with `float_pullup == false` (knobless TONEX Plug) pass an
-                        // explicit full watch mask so floating GPIO1 ADC pads are included too;
-                        // knobbed profiles keep `[0; 4]` so analog pot pads stay untouched.
+                        // explicit full watch mask so floating GPIO1 pads are watched digitally,
+                        // and skip ADC sampling so RC charging drift on pulled-up floating ADC
+                        // pins (e.g. LPUART3_TX on GPIO_AD_B1_06) cannot emit false ADC hits.
                         if !self.profile.float_pullup {
                             rail_mask = self.profile.watch;
+                            adc_mask = 0;
                         }
                     }
                     FloatPullupMode::Port(p) if p < 4 => {
                         f |= abi::FLAG_FLOAT_PULLUP;
                         rail_mask[p] = self.profile.watch[p];
+                        if !self.profile.float_pullup && p == 0 {
+                            adc_mask = 0;
+                        }
                     }
                     FloatPullupMode::Port(_) => {}
                 }
@@ -288,7 +294,7 @@ impl Session {
             mode: abi::MODE_LISTEN,
             window_ms,
             watch: self.profile.watch,
-            adc_mask: self.profile.adc_mask,
+            adc_mask,
             drive_hi: self.active_drive_hi(),
             seq: self.next_seq(),
             flags,
@@ -840,6 +846,7 @@ mod tests {
         let c_all = s.listen_ctrl(5000);
         assert_ne!(c_all.flags & abi::FLAG_FLOAT_PULLUP, 0);
         assert_eq!(c_all.rail_mask, TONEX_PLUG.watch);
+        assert_eq!(c_all.adc_mask, 0, "skip ADC drift on pulled-up floating GPIO1 pads");
 
         for p in 0..4 {
             s.float_pullup_mode = FloatPullupMode::Port(p);
@@ -848,11 +855,13 @@ mod tests {
             let mut exp = [0u32; 4];
             exp[p] = TONEX_PLUG.watch[p];
             assert_eq!(cp.rail_mask, exp);
+            assert_eq!(cp.adc_mask, if p == 0 { 0 } else { TONEX_PLUG.adc_mask });
         }
 
         s.float_pullup_mode = FloatPullupMode::Off;
         let c_off = s.listen_ctrl(5000);
         assert_eq!(c_off.flags & abi::FLAG_FLOAT_PULLUP, 0);
         assert_eq!(c_off.rail_mask, [0; 4]);
+        assert_eq!(c_off.adc_mask, TONEX_PLUG.adc_mask);
     }
 }
