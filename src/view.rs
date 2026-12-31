@@ -539,7 +539,7 @@ fn float_pullup_picker(app: &mut ProbeApp, ui: &mut egui::Ui) {
         );
         muted(
             ui,
-            "Off by default on battery boards. If buttons show nothing with Off, try All floating first (fw 0.3.6 discharges bus keepers safely before ROM return); if that powers off, test GPIO1..4 one port at a time.",
+            "Off by default on battery boards. If buttons show nothing with Off, test one port or GPIO2 sub-slice (GPIO2 B0, B1 lo, B1 hi) at a time to dodge any shutdown pin while mapping active-LOW buttons (fw 0.3.6 discharges bus keepers safely before ROM return).",
         );
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {

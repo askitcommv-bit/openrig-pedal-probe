@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.9 (2026-12-31)
+
+- **`GPIO2` sub-slices for TONEX Plug button & shutdown isolation (`#148`, same fw `0.3.6`, ABI `6`):** `@MickyP73`'s `v0.2.8` tests proved `GPIO1`, `GPIO3`, and `GPIO4` never shut down and hold zero buttons, narrowing both the floating shutdown pin and the remaining 14 floating candidates strictly to `GPIO2`. Added `GPIO2 B0 (00..15)` (5 floating pins), `GPIO2 B1 lo (00..07)` (5 floating pins), and `GPIO2 B1 hi (08..15)` (4 floating pins) to Step 3 and Step 4's floating-pin pull-up selector (`FloatPullupMode::PortMask`).
+
 ## v0.2.8 (2026-12-31)
 
 - **Eliminate false `ADC1_IN11 (GPIO_AD_B1_06)` RC-drift hits on TONEX Plug (`#148`, same fw `0.3.6`, ABI `6`):** When `All floating` or `GPIO1` 47k pull-ups are enabled on knobless `!float_pullup` profiles (`TONEX_PLUG`), `listen_ctrl()` now sets `adc_mask = 0` on Step 3 and Step 4 so slow RC charging drift on pulled-up floating ADC pins (such as `LPUART3_TX` on `GPIO_AD_B1_06` drifting `3902-4077`) cannot emit false ADC detections, while all 32 `GPIO1` pins remain monitored digitally at 6.7 MHz.

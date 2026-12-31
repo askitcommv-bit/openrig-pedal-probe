@@ -95,16 +95,25 @@ pub enum FloatPullupMode {
     All,
     /// Enable internal 47k pull-ups only on floating pins belonging to GPIO port `0..4` (GPIO1..4).
     Port(usize),
+    /// Enable internal 47k pull-ups only on floating pins matching a specific bitmask on `port`.
+    PortMask { port: usize, mask: u32 },
 }
 
 impl FloatPullupMode {
-    pub const ALL_CHOICES: [FloatPullupMode; 6] = [
+    pub const GPIO2_B0: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 0x0000_FFFF };
+    pub const GPIO2_B1_LO: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 0x00FF_0000 };
+    pub const GPIO2_B1_HI: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 0xFF00_0000 };
+
+    pub const ALL_CHOICES: [FloatPullupMode; 9] = [
         FloatPullupMode::Off,
-        FloatPullupMode::All,
+        FloatPullupMode::GPIO2_B0,
+        FloatPullupMode::GPIO2_B1_LO,
+        FloatPullupMode::GPIO2_B1_HI,
         FloatPullupMode::Port(0),
         FloatPullupMode::Port(1),
         FloatPullupMode::Port(2),
         FloatPullupMode::Port(3),
+        FloatPullupMode::All,
     ];
 
     pub fn label(self) -> &'static str {
@@ -112,10 +121,13 @@ impl FloatPullupMode {
             FloatPullupMode::Off => "Off (safe)",
             FloatPullupMode::All => "All floating",
             FloatPullupMode::Port(0) => "GPIO1 (AD_B0/B1)",
-            FloatPullupMode::Port(1) => "GPIO2 (B0/B1)",
+            FloatPullupMode::Port(1) => "GPIO2 (all B0/B1)",
             FloatPullupMode::Port(2) => "GPIO3 (SD_B/EMC)",
             FloatPullupMode::Port(3) => "GPIO4 (EMC00..31)",
-            FloatPullupMode::Port(_) => "Port",
+            FloatPullupMode::PortMask { port: 1, mask: 0x0000_FFFF } => "GPIO2 B0 (00..15)",
+            FloatPullupMode::PortMask { port: 1, mask: 0x00FF_0000 } => "GPIO2 B1 lo (00..07)",
+            FloatPullupMode::PortMask { port: 1, mask: 0xFF00_0000 } => "GPIO2 B1 hi (08..15)",
+            FloatPullupMode::Port(_) | FloatPullupMode::PortMask { .. } => "Port slice",
         }
     }
 }
@@ -284,7 +296,14 @@ impl Session {
                             adc_mask = 0;
                         }
                     }
-                    FloatPullupMode::Port(_) => {}
+                    FloatPullupMode::PortMask { port, mask } if port < 4 && (mask & self.profile.watch[port]) != 0 => {
+                        f |= abi::FLAG_FLOAT_PULLUP;
+                        rail_mask[port] = self.profile.watch[port] & mask;
+                        if !self.profile.float_pullup && port == 0 {
+                            adc_mask = 0;
+                        }
+                    }
+                    FloatPullupMode::Port(_) | FloatPullupMode::PortMask { .. } => {}
                 }
                 f
             }
@@ -856,6 +875,18 @@ mod tests {
             exp[p] = TONEX_PLUG.watch[p];
             assert_eq!(cp.rail_mask, exp);
             assert_eq!(cp.adc_mask, if p == 0 { 0 } else { TONEX_PLUG.adc_mask });
+        }
+
+        for (mode, exp_mask) in [
+            (FloatPullupMode::GPIO2_B0, [0, TONEX_PLUG.watch[1] & 0x0000_FFFF, 0, 0]),
+            (FloatPullupMode::GPIO2_B1_LO, [0, TONEX_PLUG.watch[1] & 0x00FF_0000, 0, 0]),
+            (FloatPullupMode::GPIO2_B1_HI, [0, TONEX_PLUG.watch[1] & 0xFF00_0000, 0, 0]),
+        ] {
+            s.float_pullup_mode = mode;
+            let cm = s.listen_ctrl(5000);
+            assert_ne!(cm.flags & abi::FLAG_FLOAT_PULLUP, 0);
+            assert_eq!(cm.rail_mask, exp_mask);
+            assert_eq!(cm.adc_mask, TONEX_PLUG.adc_mask);
         }
 
         s.float_pullup_mode = FloatPullupMode::Off;
