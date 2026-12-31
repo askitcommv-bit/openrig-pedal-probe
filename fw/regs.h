@@ -23,8 +23,13 @@
 #define CCM_CCGR1    REG32(0x400FC06Cu)
 #define CCM_CCGR2    REG32(0x400FC070u)
 #define CCM_CCGR3    REG32(0x400FC074u)
+#define CCM_CCGR5    REG32(0x400FC07Cu)
 #define CCM_CCGR6    REG32(0x400FC080u)
 #define CCM_CSCMR1   REG32(0x400FC01Cu)
+
+/* Strictly read-only SNVS / GPIO5 status registers (NEVER write IOMUXC_SNVS or PMIC control!) */
+#define GPIO5_PSR    REG32(0x400C0008u) /* bits 0..2: WAKEUP, PMIC_ON_REQ, PMIC_STBY_REQ */
+#define SNVS_HPSR    REG32(0x400D4014u) /* bit 6: debounced ONOFF button state (BTN) */
 
 /* USB1 OTG controller (used to cleanly detach D+ before re-entering ROM SDP) */
 #define USB1_USBCMD    REG32(0x402E0140u)

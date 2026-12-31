@@ -92,6 +92,10 @@ pub enum FloatPullupMode {
     /// Apply internal 47k pull-ups ONLY to external pull-down / NC-to-GND pads (zero floating pads
     /// touched; safe on battery boards and catches normally-closed-to-GND buttons that open when pressed).
     PullDowns,
+    /// Apply 47k pull-ups to all external pull-down / NC-to-GND pads PLUS floating pads on GPIO1,
+    /// GPIO2 B1 (16..31), GPIO3, and GPIO4 (skips ONLY floating GPIO2 B0 00..15, which holds the
+    /// TONEX Plug battery shutdown line).
+    PullDownsAndSafeFloat,
     /// Do not enable internal pull-ups on floating or pull-down pins (listen-only).
     Off,
     /// Enable internal 47k pull-ups on all floating pins (excluding GPIO1 ADC pads on knobbed pedals).
@@ -107,8 +111,9 @@ impl FloatPullupMode {
     pub const GPIO2_B1_LO: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 0x00FF_0000 };
     pub const GPIO2_B1_HI: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 0xFF00_0000 };
 
-    pub const ALL_CHOICES: [FloatPullupMode; 10] = [
+    pub const ALL_CHOICES: [FloatPullupMode; 11] = [
         FloatPullupMode::PullDowns,
+        FloatPullupMode::PullDownsAndSafeFloat,
         FloatPullupMode::Off,
         FloatPullupMode::GPIO2_B0,
         FloatPullupMode::GPIO2_B1_LO,
@@ -123,6 +128,7 @@ impl FloatPullupMode {
     pub fn label(self) -> &'static str {
         match self {
             FloatPullupMode::PullDowns => "Pull-downs (NC buttons, safe)",
+            FloatPullupMode::PullDownsAndSafeFloat => "Pull-downs + safe float (skip B0)",
             FloatPullupMode::Off => "Off (listen only)",
             FloatPullupMode::All => "All floating",
             FloatPullupMode::Port(0) => "GPIO1 (AD_B0/B1)",
@@ -289,6 +295,18 @@ impl Session {
                             adc_mask = 0;
                         }
                     }
+                    FloatPullupMode::PullDownsAndSafeFloat => {
+                        f |= abi::FLAG_PULL_LO_PULLUP | abi::FLAG_FLOAT_PULLUP;
+                        rail_mask = [
+                            self.profile.watch[0],
+                            self.profile.watch[1] & 0xFFFF_0000,
+                            self.profile.watch[2] & 0x0FFF_FFFF,
+                            self.profile.watch[3],
+                        ];
+                        if !self.profile.float_pullup {
+                            adc_mask = 0;
+                        }
+                    }
                     FloatPullupMode::Off => {}
                     FloatPullupMode::All => {
                         f |= abi::FLAG_FLOAT_PULLUP;
@@ -337,8 +355,9 @@ impl Session {
         let drive_hi = self.active_drive_hi();
         let mut rail_mask = [0u32; 4];
         for p in 0..4 {
-            let req = override_mask.map_or(self.profile.watch[p], |m| m[p]);
-            rail_mask[p] = req & self.profile.watch[p] & !self.profile.rail_skip[p] & !drive_hi[p];
+            let watch_p = if p == 2 { self.profile.watch[p] & 0x0FFF_FFFF } else { self.profile.watch[p] };
+            let req = override_mask.map_or(watch_p, |m| m[p]);
+            rail_mask[p] = req & watch_p & !self.profile.rail_skip[p] & !drive_hi[p];
         }
         Ctrl {
             mode: abi::MODE_RAIL,
@@ -911,6 +930,21 @@ mod tests {
             assert_eq!(cm.rail_mask, exp_mask);
             assert_eq!(cm.adc_mask, TONEX_PLUG.adc_mask);
         }
+
+        s.float_pullup_mode = FloatPullupMode::PullDownsAndSafeFloat;
+        let c_safe = s.listen_ctrl(5000);
+        assert_ne!(c_safe.flags & abi::FLAG_FLOAT_PULLUP, 0);
+        assert_ne!(c_safe.flags & abi::FLAG_PULL_LO_PULLUP, 0);
+        assert_eq!(
+            c_safe.rail_mask,
+            [
+                TONEX_PLUG.watch[0],
+                TONEX_PLUG.watch[1] & 0xFFFF_0000,
+                TONEX_PLUG.watch[2] & 0x0FFF_FFFF,
+                TONEX_PLUG.watch[3],
+            ]
+        );
+        assert_eq!(c_safe.adc_mask, 0);
 
         s.float_pullup_mode = FloatPullupMode::Off;
         let c_off = s.listen_ctrl(5000);

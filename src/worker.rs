@@ -195,8 +195,12 @@ impl Backend for UsbBackend {
         let rail_no_reset = rail && (ctrl.flags & abi::FLAG_RAIL_NO_RESET != 0);
         let rail_cands: u32 = ctrl.rail_mask.iter().map(|w| w.count_ones()).sum();
         let start = Instant::now();
-        // The probe measures its clock (10 ms), settles rails (20-80 ms), and optionally runs pull/net/I2C scans.
-        let extra_ms = if ctrl.flags & (abi::FLAG_NET_SCAN | abi::FLAG_I2C_SCAN) != 0 { 220 } else { 90 };
+        // The probe measures its clock (10 ms), settles rails (20-80 ms), optionally runs
+        // pull/net/I2C scans, and waits 180 ms when pull-ups are active so capacitive pads settle.
+        let mut extra_ms = if ctrl.flags & (abi::FLAG_NET_SCAN | abi::FLAG_I2C_SCAN) != 0 { 220 } else { 90 };
+        if ctrl.flags & (abi::FLAG_FLOAT_PULLUP | abi::FLAG_PULL_LO_PULLUP) != 0 {
+            extra_ms += 180;
+        }
         let busy_for = if listen {
             Duration::from_millis(ctrl.window_ms as u64 + extra_ms)
         } else if rail_no_reset {

@@ -539,7 +539,7 @@ fn float_pullup_picker(app: &mut ProbeApp, ui: &mut egui::Ui) {
         );
         muted(
             ui,
-            "'Pull-downs (NC buttons, safe)' puts 47k pull-ups ONLY on external pull-down pins (zero floating pins touched -> zero shutdowns) so normally-closed-to-GND buttons that open when pressed register cleanly (fw 0.3.7). Floating-pin slices remain available for active-LOW buttons.",
+            "'Pull-downs (NC buttons, safe)' puts 47k pull-ups ONLY on external pull-down pins (zero floating pins touched -> zero shutdowns). 'Pull-downs + safe float (skip B0)' also pulls up safe floating ports (GPIO1, GPIO2 B1, GPIO3, GPIO4) while skipping floating GPIO2 B0. All pull-up modes wait 180 ms for capacitive settle, and read-only GPIO5/SNVS (WAKEUP, ONOFF) are always watched (fw 0.3.8).",
         );
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {

@@ -1,9 +1,10 @@
 //! i.MX RT1061 pad names: which pad sits behind each GPIO bit and each ADC input (i.MX RT1060
 //! Reference Manual, IOMUXC and ADC chapters).
 
-/// GPIO1..4 bits the probe listens on: every pad except the boot flash (GPIO_SD_B1_06..11) and
-/// the bits with no pad behind them (GPIO3 28..31).
-pub const WATCH_ALL: [u32; 4] = [0xFFFF_FFFF, 0xFFFF_FFFF, 0x0FFF_F03F, 0xFFFF_FFFF];
+/// GPIO1..4 bits the probe listens on: every pad except the boot flash (GPIO_SD_B1_06..11),
+/// plus 4 strictly read-only SNVS / GPIO5 status bits packed into unused GPIO3 bits 28..31
+/// (`WAKEUP`, `PMIC_ON_REQ`, `PMIC_STBY_REQ`, `SNVS_ONOFF`).
+pub const WATCH_ALL: [u32; 4] = [0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_F03F, 0xFFFF_FFFF];
 
 /// ADC inputs the probe samples: ADC1 IN0..15 and ADC2 IN0..4 (ADC2 IN5..15 are the same pads
 /// as ADC1 IN5..15).
@@ -19,15 +20,25 @@ pub fn pad_name(port: usize, bit: u32) -> Option<String> {
         (2, 0..=11) => format!("GPIO_SD_B1_{bit:02}"),
         (2, 12..=17) => format!("GPIO_SD_B0_{:02}", bit - 12),
         (2, 18..=27) => format!("GPIO_EMC_{:02}", bit + 14),
+        (2, 28) => "WAKEUP".to_string(),
+        (2, 29) => "PMIC_ON_REQ".to_string(),
+        (2, 30) => "PMIC_STBY_REQ".to_string(),
+        (2, 31) => "SNVS_ONOFF".to_string(),
         (3, 0..=31) => format!("GPIO_EMC_{bit:02}"),
         _ => return None,
     };
     Some(s)
 }
 
-/// The GPIO name of a bit, e.g. `GPIO1_IO21`.
+/// The GPIO name of a bit, e.g. `GPIO1_IO21` (or `GPIO5_IO00..02` / `SNVS_BTN` for read-only SNVS bits).
 pub fn gpio_name(port: usize, bit: u32) -> String {
-    format!("GPIO{}_IO{bit:02}", port + 1)
+    match (port, bit) {
+        (2, 28) => "GPIO5_IO00".to_string(),
+        (2, 29) => "GPIO5_IO01".to_string(),
+        (2, 30) => "GPIO5_IO02".to_string(),
+        (2, 31) => "SNVS_BTN".to_string(),
+        _ => format!("GPIO{}_IO{bit:02}", port + 1),
+    }
 }
 
 /// Pin index 0..128 (port * 32 + bit) to (port, bit).
@@ -71,7 +82,10 @@ mod tests {
         assert_eq!(pad_name(2, 12).unwrap(), "GPIO_SD_B0_00");
         assert_eq!(pad_name(2, 18).unwrap(), "GPIO_EMC_32");
         assert_eq!(pad_name(2, 27).unwrap(), "GPIO_EMC_41");
-        assert_eq!(pad_name(2, 28), None);
+        assert_eq!(pad_name(2, 28).unwrap(), "WAKEUP");
+        assert_eq!(pad_name(2, 31).unwrap(), "SNVS_ONOFF");
+        assert_eq!(gpio_name(2, 28), "GPIO5_IO00");
+        assert_eq!(gpio_name(2, 31), "SNVS_BTN");
         assert_eq!(pad_name(3, 31).unwrap(), "GPIO_EMC_31");
         assert_eq!(gpio_name(1, 3), "GPIO2_IO03");
     }
@@ -82,7 +96,7 @@ mod tests {
             assert_eq!(WATCH_ALL[2] & (1 << bit), 0, "GPIO_SD_B1_{bit:02}");
         }
         for bit in 28..32 {
-            assert_eq!(WATCH_ALL[2] & (1 << bit), 0);
+            assert_ne!(WATCH_ALL[2] & (1 << bit), 0, "SNVS/GPIO5 read-only bit {bit}");
         }
     }
 

@@ -123,7 +123,9 @@ impl PullMap {
         let mut floating_count = 0u32;
         let has_22k = res.fw_version >= 0x0000_0202 || res.pull_lo_22k.iter().any(|&w| w != 0);
         for p in 0..4usize {
-            let m = watch[p];
+            // Exclude the 4 read-only SNVS / GPIO5 status bits packed in GPIO3 bits 28..31
+            // from GPIO1..4 pull-bias classification so floating_count stays exact.
+            let m = if p == 2 { watch[p] & 0x0FFF_FFFF } else { watch[p] };
             for b in 0..32usize {
                 if m & (1u32 << b) == 0 {
                     continue;

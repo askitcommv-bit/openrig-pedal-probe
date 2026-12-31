@@ -281,17 +281,20 @@ static void scan_pad_pulls(const uint32_t m[4], uint32_t cpu_hz, uint32_t pull_h
 
     for (uint32_t p = 0; p < 4u; p++) {
         uint32_t floating = m[p] & ~pull_hi[p] & ~pull_lo[p];
-        uint32_t cand = 0u;
-        if (pu_flags & PROBE_FLAG_FLOAT_PULLUP) cand |= floating;
-        if (pu_flags & PROBE_FLAG_PULL_LO_PULLUP) cand |= pull_lo[p];
         uint32_t sel = 0u;
-        if (cand) {
-            if (has_float_mask) {
-                sel = cand & float_mask[p];
-            } else {
-                sel = cand;
-                if (p == 0u && adc_mask) sel &= ~GPIO1_ADC_MASK;
-            }
+        if (pu_flags & PROBE_FLAG_FLOAT_PULLUP) {
+            uint32_t fl_sel = has_float_mask ? (floating & float_mask[p]) : floating;
+            if (!has_float_mask && p == 0u && adc_mask) fl_sel &= ~GPIO1_ADC_MASK;
+            sel |= fl_sel;
+        }
+        if (pu_flags & PROBE_FLAG_PULL_LO_PULLUP) {
+            /* When both FLOAT_PULLUP and PULL_LO_PULLUP are set, float_mask restricts only
+             * floating pads so safe-floating profiles keep 47k PU on every NC pull-down pad. */
+            uint32_t lo_sel = (has_float_mask && !(pu_flags & PROBE_FLAG_FLOAT_PULLUP))
+                                  ? (pull_lo[p] & float_mask[p])
+                                  : pull_lo[p];
+            if (p == 0u && adc_mask) lo_sel &= ~GPIO1_ADC_MASK;
+            sel |= lo_sel;
         }
         pu_sel[p] = sel;
         if (out_pu_mask) out_pu_mask[p] = sel;
@@ -695,6 +698,13 @@ static void peek_i2c_post(uint32_t cpu_hz, volatile probe_res_t *r) {
 
 static uint32_t g_last[PROBE_PINS];
 
+static inline uint32_t read_snvs_bits(uint32_t snvs_mask) {
+    if (!snvs_mask) return 0u;
+    uint32_t g5 = GPIO5_PSR & 7u;         /* bits 0..2: WAKEUP, PMIC_ON_REQ, PMIC_STBY_REQ */
+    uint32_t btn = (SNVS_HPSR >> 6) & 1u; /* bit 6: ONOFF button */
+    return ((g5 << 28) | (btn << 31)) & snvs_mask;
+}
+
 static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mask,
                    const uint32_t drive_hi[4], const uint32_t float_mask[4], uint32_t flags) {
     volatile probe_res_t *r = RES;
@@ -702,6 +712,11 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     for (uint32_t p = 0; p < 4u; p++) {
         d[p] = safe_mask(p, drive_hi[p]); /* a driven pad is never also listened to */
         m[p] = safe_mask(p, watch[p]) & ~d[p];
+    }
+    uint32_t snvs_mask = watch[2] & 0xF0000000u;
+    if (snvs_mask) {
+        CCM_CCGR1 |= (3u << 30);              /* CG15: gpio5_clk_enable (read-only PSR) */
+        CCM_CCGR5 |= (3u << 28) | (3u << 30); /* CG14/CG15: snvs_hp / snvs_lp clk enable */
     }
     pads_to_inputs(m, d);
 
@@ -745,9 +760,13 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     }
     for (uint32_t c = 0; c < PROBE_ADC_CH; c++) r->adc_min[c] = 0xFFFFu;
 
-    /* Let floating / pulled-up pads (e.g. LPI2C1_ALT SD_B1_04/05) recharge before sampling init[]. */
-    if (flags & (PROBE_FLAG_I2C_SCAN | PROBE_FLAG_I2C_PEEK | PROBE_FLAG_PULL_SCAN |
-                 PROBE_FLAG_FLOAT_PULLUP | PROBE_FLAG_PULL_LO_PULLUP | PROBE_FLAG_NET_SCAN)) {
+    /* Let floating / pulled-up pads settle before sampling init[]. Capacitive companion-chip
+     * pull-downs (e.g. CYBT-343026 / analog bias caps on TONEX Plug) can take ~105 ms to charge
+     * through the 47k internal pull-up, so wait 180 ms when pull-ups are active. */
+    if (flags & (PROBE_FLAG_FLOAT_PULLUP | PROBE_FLAG_PULL_LO_PULLUP)) {
+        delay_cycles((r->cpu_hz / 1000u) * 180u); /* 180 ms */
+    } else if (flags & (PROBE_FLAG_I2C_SCAN | PROBE_FLAG_I2C_PEEK | PROBE_FLAG_PULL_SCAN |
+                        PROBE_FLAG_NET_SCAN)) {
         delay_cycles(r->cpu_hz / 333u); /* 3 ms */
     }
 
@@ -755,9 +774,13 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     uint32_t win = (r->cpu_hz / 1000u) * window_ms; /* < 2^32 up to 700 MHz x 6 s */
     r->window_cycles = win;
 
+    uint32_t snvs_cur = read_snvs_bits(snvs_mask);
     uint32_t prev[4];
     for (uint32_t p = 0; p < 4u; p++) {
         prev[p] = FGPIO_PSR(p) & m[p];
+    }
+    prev[2] |= snvs_cur;
+    for (uint32_t p = 0; p < 4u; p++) {
         r->init[p] = prev[p];
     }
     uint32_t n_log = 0u, dropped = 0u, polls = 0u, adc_rounds = 0u;
@@ -768,10 +791,13 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     for (uint32_t i = 0; i < PROBE_PINS; i++) g_last[i] = start;
 
     for (;;) {
+        if (snvs_mask && (polls & 255u) == 0u) {
+            snvs_cur = read_snvs_bits(snvs_mask);
+        }
         uint32_t v[4];
         v[0] = FGPIO_PSR(0) & m[0];
         v[1] = FGPIO_PSR(1) & m[1];
-        v[2] = FGPIO_PSR(2) & m[2];
+        v[2] = (FGPIO_PSR(2) & m[2]) | snvs_cur;
         v[3] = FGPIO_PSR(3) & m[3];
         uint32_t now = DWT_CYCCNT;
         polls++;
