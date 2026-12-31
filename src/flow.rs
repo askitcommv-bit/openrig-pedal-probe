@@ -108,12 +108,20 @@ pub enum FloatPullupMode {
 
 impl FloatPullupMode {
     pub const GPIO2_B0: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 0x0000_FFFF };
+    pub const GPIO2_B0_06: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 1 << 6 };
+    pub const GPIO2_B0_08: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 1 << 8 };
+    pub const GPIO2_B0_12: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 1 << 12 };
+    pub const GPIO2_B0_01_13: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: (1 << 1) | (1 << 13) };
     pub const GPIO2_B1_LO: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 0x00FF_0000 };
     pub const GPIO2_B1_HI: FloatPullupMode = FloatPullupMode::PortMask { port: 1, mask: 0xFF00_0000 };
 
-    pub const ALL_CHOICES: [FloatPullupMode; 11] = [
+    pub const ALL_CHOICES: [FloatPullupMode; 15] = [
         FloatPullupMode::PullDowns,
         FloatPullupMode::PullDownsAndSafeFloat,
+        FloatPullupMode::GPIO2_B0_06,
+        FloatPullupMode::GPIO2_B0_08,
+        FloatPullupMode::GPIO2_B0_12,
+        FloatPullupMode::GPIO2_B0_01_13,
         FloatPullupMode::Off,
         FloatPullupMode::GPIO2_B0,
         FloatPullupMode::GPIO2_B1_LO,
@@ -129,6 +137,10 @@ impl FloatPullupMode {
         match self {
             FloatPullupMode::PullDowns => "Pull-downs (NC buttons, safe)",
             FloatPullupMode::PullDownsAndSafeFloat => "Pull-downs + safe float (skip B0)",
+            FloatPullupMode::PortMask { port: 1, mask: 0x0000_0040 } => "B0_06 only",
+            FloatPullupMode::PortMask { port: 1, mask: 0x0000_0100 } => "B0_08 only",
+            FloatPullupMode::PortMask { port: 1, mask: 0x0000_1000 } => "B0_12 only",
+            FloatPullupMode::PortMask { port: 1, mask: 0x0000_2002 } => "B0_01+13 only",
             FloatPullupMode::Off => "Off (listen only)",
             FloatPullupMode::All => "All floating",
             FloatPullupMode::Port(0) => "GPIO1 (AD_B0/B1)",
@@ -920,6 +932,10 @@ mod tests {
 
         for (mode, exp_mask) in [
             (FloatPullupMode::GPIO2_B0, [0, TONEX_PLUG.watch[1] & 0x0000_FFFF, 0, 0]),
+            (FloatPullupMode::GPIO2_B0_06, [0, 1 << 6, 0, 0]),
+            (FloatPullupMode::GPIO2_B0_08, [0, 1 << 8, 0, 0]),
+            (FloatPullupMode::GPIO2_B0_12, [0, 1 << 12, 0, 0]),
+            (FloatPullupMode::GPIO2_B0_01_13, [0, (1 << 1) | (1 << 13), 0, 0]),
             (FloatPullupMode::GPIO2_B1_LO, [0, TONEX_PLUG.watch[1] & 0x00FF_0000, 0, 0]),
             (FloatPullupMode::GPIO2_B1_HI, [0, TONEX_PLUG.watch[1] & 0xFF00_0000, 0, 0]),
         ] {
