@@ -12,7 +12,7 @@
 #include <stddef.h>
 
 #define PROBE_ABI          6u
-#define PROBE_FW_VERSION   0x00000305u /* 0.3.5 */
+#define PROBE_FW_VERSION   0x00000306u /* 0.3.6 */
 
 /* Where things live. The image runs from DTCM like the ToneX One probes did; the control block,
  * results and log sit in OCRAM2 above 0x2022_0000, which the boot ROM leaves alone in SDP mode. */
@@ -31,7 +31,7 @@
 
 /* probe_ctrl_t.flags bits */
 #define PROBE_FLAG_PULL_SCAN    (1u << 0) /* classify pads via weak 100k PD vs 47k PU (input only) */
-#define PROBE_FLAG_FLOAT_PULLUP (1u << 1) /* apply weak 47k PU to floating non-ADC pads while listening */
+#define PROBE_FLAG_FLOAT_PULLUP (1u << 1) /* apply weak 47k PU to floating pads while listening (rail_mask!=0 selects subset) */
 #define PROBE_FLAG_I2C_SCAN     (1u << 2) /* read-only open-drain I2C ACK scan on pulled-high LPI2C pairs */
 #define PROBE_FLAG_I2C_PEEK     (1u << 3) /* read-only 16-byte raw I2C pre/post snapshots on non-EEPROM ACKs */
 #define PROBE_FLAG_NET_SCAN       (1u << 4) /* input-only 22k pull-down strength + net-coupling matrix */
@@ -108,7 +108,7 @@ typedef struct {
     uint32_t drive_hi[4]; /* reference profiles only: known rail enables driven high first */
     uint32_t seq;         /* the app's step number, echoed back */
     uint32_t flags;       /* PROBE_FLAG_* bitmask */
-    uint32_t rail_mask[4];/* MODE_RAIL only: allowed candidate pull-down pins (safe_mask still enforced) */
+    uint32_t rail_mask[4];/* MODE_RAIL: candidate mask; MODE_LISTEN+FLAG_FLOAT_PULLUP: optional pull-up mask */
     uint32_t rsv[3];
 } probe_ctrl_t;
 _Static_assert(sizeof(probe_ctrl_t) == 88u, "probe_ctrl_t layout");

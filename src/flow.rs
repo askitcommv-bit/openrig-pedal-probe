@@ -86,6 +86,40 @@ pub enum Check {
     Different,
 }
 
+/// Which floating pins receive internal 47k pull-ups during Step 3 / Step 4 button capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatPullupMode {
+    /// Do not enable internal pull-ups on floating pins (safe default for battery-powered boards).
+    Off,
+    /// Enable internal 47k pull-ups on all floating pins (excluding GPIO1 ADC pads on knobbed pedals).
+    All,
+    /// Enable internal 47k pull-ups only on floating pins belonging to GPIO port `0..4` (GPIO1..4).
+    Port(usize),
+}
+
+impl FloatPullupMode {
+    pub const ALL_CHOICES: [FloatPullupMode; 6] = [
+        FloatPullupMode::Off,
+        FloatPullupMode::All,
+        FloatPullupMode::Port(0),
+        FloatPullupMode::Port(1),
+        FloatPullupMode::Port(2),
+        FloatPullupMode::Port(3),
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FloatPullupMode::Off => "Off (safe)",
+            FloatPullupMode::All => "All floating",
+            FloatPullupMode::Port(0) => "GPIO1 (AD_B0/B1)",
+            FloatPullupMode::Port(1) => "GPIO2 (B0/B1)",
+            FloatPullupMode::Port(2) => "GPIO3 (SD_B/EMC)",
+            FloatPullupMode::Port(3) => "GPIO4 (EMC00..31)",
+            FloatPullupMode::Port(_) => "Port",
+        }
+    }
+}
+
 pub struct Session {
     pub profile: &'static Profile,
     pub step: Step,
@@ -108,6 +142,8 @@ pub struct Session {
     pub rail_dry_run_ok: bool,
     /// Whether the profile's optional verified rail enable (`optional_drive_hi`) is active.
     pub optional_drive: bool,
+    /// Selected floating-pin pull-up mode for Step 3 / Step 4 button capture.
+    pub float_pullup_mode: FloatPullupMode,
     /// What moved on its own during the quiet listen.
     pub quiet: Option<Activity>,
     pub screen: Option<ScreenAnswer>,
@@ -143,6 +179,7 @@ impl Session {
             rail_findings: Vec::new(),
             rail_dry_run_ok: false,
             optional_drive: profile.optional_drive_default,
+            float_pullup_mode: if profile.float_pullup { FloatPullupMode::All } else { FloatPullupMode::Off },
             quiet: None,
             screen: None,
             sanity: None,
@@ -221,12 +258,27 @@ impl Session {
     }
 
     pub fn listen_ctrl(&mut self, window_ms: u32) -> Ctrl {
+        let mut rail_mask = [0u32; 4];
         let flags = match self.step {
             Step::Quiet => abi::FLAG_PULL_SCAN | abi::FLAG_I2C_SCAN | abi::FLAG_I2C_PEEK | abi::FLAG_NET_SCAN,
             Step::Sanity | Step::Controls => {
                 let mut f = abi::FLAG_I2C_PEEK;
-                if self.profile.float_pullup {
-                    f |= abi::FLAG_FLOAT_PULLUP;
+                match self.float_pullup_mode {
+                    FloatPullupMode::Off => {}
+                    FloatPullupMode::All => {
+                        f |= abi::FLAG_FLOAT_PULLUP;
+                        // Profiles with `float_pullup == false` (knobless TONEX Plug) pass an
+                        // explicit full watch mask so floating GPIO1 ADC pads are included too;
+                        // knobbed profiles keep `[0; 4]` so analog pot pads stay untouched.
+                        if !self.profile.float_pullup {
+                            rail_mask = self.profile.watch;
+                        }
+                    }
+                    FloatPullupMode::Port(p) if p < 4 => {
+                        f |= abi::FLAG_FLOAT_PULLUP;
+                        rail_mask[p] = self.profile.watch[p];
+                    }
+                    FloatPullupMode::Port(_) => {}
                 }
                 f
             }
@@ -240,7 +292,7 @@ impl Session {
             drive_hi: self.active_drive_hi(),
             seq: self.next_seq(),
             flags,
-            rail_mask: [0; 4],
+            rail_mask,
         }
     }
 
@@ -777,7 +829,30 @@ mod tests {
                 assert_ne!(ctrl.flags & abi::FLAG_I2C_PEEK, 0, "{} {:?}", p.id, step);
                 let has_fp = (ctrl.flags & abi::FLAG_FLOAT_PULLUP) != 0;
                 assert_eq!(has_fp, p.float_pullup, "{} {:?}", p.id, step);
+                assert_eq!(ctrl.rail_mask, [0; 4], "default rail_mask for {}", p.id);
             }
         }
+
+        // Opt-in selective float-pullup modes on TONEX Plug.
+        let mut s = ready(&TONEX_PLUG);
+        s.step = Step::Controls;
+        s.float_pullup_mode = FloatPullupMode::All;
+        let c_all = s.listen_ctrl(5000);
+        assert_ne!(c_all.flags & abi::FLAG_FLOAT_PULLUP, 0);
+        assert_eq!(c_all.rail_mask, TONEX_PLUG.watch);
+
+        for p in 0..4 {
+            s.float_pullup_mode = FloatPullupMode::Port(p);
+            let cp = s.listen_ctrl(5000);
+            assert_ne!(cp.flags & abi::FLAG_FLOAT_PULLUP, 0);
+            let mut exp = [0u32; 4];
+            exp[p] = TONEX_PLUG.watch[p];
+            assert_eq!(cp.rail_mask, exp);
+        }
+
+        s.float_pullup_mode = FloatPullupMode::Off;
+        let c_off = s.listen_ctrl(5000);
+        assert_eq!(c_off.flags & abi::FLAG_FLOAT_PULLUP, 0);
+        assert_eq!(c_off.rail_mask, [0; 4]);
     }
 }

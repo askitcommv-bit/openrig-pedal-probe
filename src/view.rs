@@ -525,9 +525,42 @@ fn screen(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
     next_row(app, ui, app.session.done(Step::Screen), "Next");
 }
 
+fn float_pullup_picker(app: &mut ProbeApp, ui: &mut egui::Ui) {
+    if app.session.profile.float_pullup {
+        return;
+    }
+    ui.add_space(6.0);
+    panel(ui, theme::PANEL, |ui| {
+        ui.label(
+            RichText::new("Floating-pin 47k pull-ups (opt-in for active-LOW buttons)")
+                .size(12.5)
+                .strong()
+                .color(theme::CYAN),
+        );
+        muted(
+            ui,
+            "Off by default on battery boards. If buttons show nothing with Off, try All floating first (fw 0.3.6 discharges bus keepers safely before ROM return); if that powers off, test GPIO1..4 one port at a time.",
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let enabled = app.busy.is_none();
+            for mode in crate::flow::FloatPullupMode::ALL_CHOICES {
+                let on = app.session.float_pullup_mode == mode;
+                if ui
+                    .add_enabled(enabled, egui::SelectableLabel::new(on, RichText::new(mode.label()).size(12.5)))
+                    .clicked()
+                {
+                    app.session.float_pullup_mode = mode;
+                }
+            }
+        });
+    });
+}
+
 fn sanity(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
     title(ui, n, "First press");
     para(ui, &format!("{} Click Start first: the probe listens for four seconds.", app.session.profile.sanity));
+    float_pullup_picker(app, ui);
     ui.add_space(12.0);
     let label = if app.session.sanity.is_some() { "Try again" } else { "Start (4 s)" };
     if primary(ui, app.busy.is_none(), label) {
@@ -563,6 +596,7 @@ fn controls(app: &mut ProbeApp, ui: &mut egui::Ui, n: usize) {
         ui.add_space(4.0);
         muted(ui, app.session.profile.controls_hint);
     }
+    float_pullup_picker(app, ui);
     ui.add_space(12.0);
     let pending = app.session.candidate.is_some();
     if primary(ui, app.busy.is_none() && !pending, "Start (5 s)") {

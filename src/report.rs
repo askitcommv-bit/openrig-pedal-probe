@@ -41,6 +41,8 @@ pub struct Report {
     pub rail_findings: Vec<RailFinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optional_drive_enabled: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub float_pullup_mode: Option<String>,
     pub screen: Option<String>,
     pub first_press: Option<FirstPress>,
     pub controls: Vec<Finding>,
@@ -101,6 +103,8 @@ impl Report {
             rail_findings: s.rail_findings.clone(),
             optional_drive_enabled: (s.optional_drive && !s.profile.optional_drive_label.is_empty())
                 .then(|| s.profile.optional_drive_label.to_string()),
+            float_pullup_mode: (!s.profile.float_pullup)
+                .then(|| s.float_pullup_mode.label().to_string()),
             screen: s.screen.as_ref().map(|a| a.label()),
             first_press: s.sanity.as_ref().map(|a| FirstPress {
                 what: s.profile.sanity.into(),
@@ -164,6 +168,9 @@ impl Report {
         }
         if let Some(opt) = &self.optional_drive_enabled {
             let _ = writeln!(m, "- Optional rail enabled: {opt}");
+        }
+        if let Some(fp) = &self.float_pullup_mode {
+            let _ = writeln!(m, "- Floating-pin pull-ups (Steps 3-4): {fp}");
         }
         if let Some(mhz) = self.cpu_mhz {
             let _ = writeln!(m, "- CPU clock in boot mode: {mhz:.0} MHz");
