@@ -532,14 +532,14 @@ fn float_pullup_picker(app: &mut ProbeApp, ui: &mut egui::Ui) {
     ui.add_space(6.0);
     panel(ui, theme::PANEL, |ui| {
         ui.label(
-            RichText::new("Floating-pin 47k pull-ups (opt-in for active-LOW buttons)")
+            RichText::new("Input 47k pull-ups (NC-to-GND & active-LOW buttons)")
                 .size(12.5)
                 .strong()
                 .color(theme::CYAN),
         );
         muted(
             ui,
-            "Off by default on battery boards. If buttons show nothing with Off, test one port or GPIO2 sub-slice (GPIO2 B0, B1 lo, B1 hi) at a time to dodge any shutdown pin while mapping active-LOW buttons (fw 0.3.6 discharges bus keepers safely before ROM return).",
+            "'Pull-downs (NC buttons, safe)' puts 47k pull-ups ONLY on external pull-down pins (zero floating pins touched -> zero shutdowns) so normally-closed-to-GND buttons that open when pressed register cleanly (fw 0.3.7). Floating-pin slices remain available for active-LOW buttons.",
         );
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {

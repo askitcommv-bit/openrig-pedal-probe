@@ -3,7 +3,7 @@
 
 pub const ABI: u32 = 6;
 /// The probe firmware this app carries (`PROBE_FW_VERSION` in `fw/probe_abi.h`).
-pub const FW_VERSION: u32 = 0x0000_0306;
+pub const FW_VERSION: u32 = 0x0000_0307;
 pub const IMAGE_ADDR: u32 = 0x2000_0000;
 pub const CTRL_ADDR: u32 = 0x2023_0000;
 pub const RES_ADDR: u32 = 0x2023_1000;
@@ -20,6 +20,7 @@ pub const FLAG_I2C_SCAN: u32 = 1 << 2;
 pub const FLAG_I2C_PEEK: u32 = 1 << 3;
 pub const FLAG_NET_SCAN: u32 = 1 << 4;
 pub const FLAG_RAIL_NO_RESET: u32 = 1 << 5;
+pub const FLAG_PULL_LO_PULLUP: u32 = 1 << 6;
 pub const PINS: usize = 128;
 pub const ADC_CH: usize = 32;
 pub const MAX_IVT: usize = 16;

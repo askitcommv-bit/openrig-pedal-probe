@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.10 (2026-12-31)
+
+- **Pull-down 47k pull-ups for normally-closed-to-GND buttons on TONEX Plug (`fw 0.3.7`, same ABI `6`, `#148`):** `@MickyP73`'s hold-during-Step-2 reports solved why the TONEX Plug's side buttons never triggered under floating-pin pull-ups: **`Preset Up` (`GPIO_AD_B0_02`)** and **`Volume -` (`GPIO_B0_07`)** are normally shorted to GND at rest (`strong_pull_down`, `contention = True` in `v0.2.6`) and open to floating when pressed. Because `PROBE_FLAG_FLOAT_PULLUP` only pulled up floating pads, pull-down pads never received 47k pull-ups. Added `PROBE_FLAG_PULL_LO_PULLUP` (`1 << 6`) in `fw 0.3.7` and `FloatPullupMode::PullDowns` (`"Pull-downs (NC buttons, safe)"`, default on `TONEX_PLUG`), which applies 47k internal pull-ups ONLY to `pull_lo` pads (zero floating pads touched -> zero `GPIO2 B0` shutdown risk, ADC skipped on knobless `TONEX_PLUG`, cleanly discharged via 100k PD before ROM return) so normally-closed-to-GND buttons register cleanly alongside `Power` (`GPIO_B1_02`).
+- **Updated TONEX Plug profile (`#148`):** Recorded `Preset Up` (`GPIO_AD_B0_02`), `Volume -` (`GPIO_B0_07`), `Power` (`GPIO_B1_02`), `Dialog DA7218` silicon ID (`0x23/0x39/0x04`), and `GPIO2 B0` as the 5-pin floating shutdown slice.
+
 ## v0.2.9 (2026-12-31)
 
 - **`GPIO2` sub-slices for TONEX Plug button & shutdown isolation (`#148`, same fw `0.3.6`, ABI `6`):** `@MickyP73`'s `v0.2.8` tests proved `GPIO1`, `GPIO3`, and `GPIO4` never shut down and hold zero buttons, narrowing both the floating shutdown pin and the remaining 14 floating candidates strictly to `GPIO2`. Added `GPIO2 B0 (00..15)` (5 floating pins), `GPIO2 B1 lo (00..07)` (5 floating pins), and `GPIO2 B1 hi (08..15)` (4 floating pins) to Step 3 and Step 4's floating-pin pull-up selector (`FloatPullupMode::PortMask`).

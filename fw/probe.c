@@ -221,12 +221,13 @@ static void adc_init(uint32_t base) {
 
 /* Classify every watched pad in pure input mode using weak 100k pull-down vs 47k pull-up,
  * restoring original SW_PAD_CTL immediately. Optionally leaves 47k PU on floating pads
- * so active-LOW buttons without external pull-up resistors register cleanly. When `float_mask`
- * is non-NULL and non-zero, only floating pads selected by `float_mask` receive 47k PU
- * (including floating GPIO1 ADC pads when explicitly requested on knobless devices); otherwise
- * all floating non-ADC pads receive 47k PU. */
+ * (`PROBE_FLAG_FLOAT_PULLUP`, for active-LOW buttons without external pull-ups) and/or on
+ * external pull-down pads (`PROBE_FLAG_PULL_LO_PULLUP`, for normally-closed-to-GND buttons
+ * that open to floating when pressed, e.g. TONEX Plug). When `float_mask` is non-NULL and
+ * non-zero, only matching candidate pads receive 47k PU (including GPIO1 ADC pads when
+ * explicitly requested on knobless devices); otherwise all non-ADC candidates receive 47k PU. */
 static void scan_pad_pulls(const uint32_t m[4], uint32_t cpu_hz, uint32_t pull_hi[4],
-                           uint32_t pull_lo[4], int apply_float_pu, const uint32_t *float_mask,
+                           uint32_t pull_lo[4], uint32_t pu_flags, const uint32_t *float_mask,
                            uint32_t adc_mask, uint32_t out_saved[4][32],
                            uint32_t out_pu_mask[4]) {
     uint32_t saved_pad[4][32];
@@ -280,12 +281,15 @@ static void scan_pad_pulls(const uint32_t m[4], uint32_t cpu_hz, uint32_t pull_h
 
     for (uint32_t p = 0; p < 4u; p++) {
         uint32_t floating = m[p] & ~pull_hi[p] & ~pull_lo[p];
+        uint32_t cand = 0u;
+        if (pu_flags & PROBE_FLAG_FLOAT_PULLUP) cand |= floating;
+        if (pu_flags & PROBE_FLAG_PULL_LO_PULLUP) cand |= pull_lo[p];
         uint32_t sel = 0u;
-        if (apply_float_pu) {
+        if (cand) {
             if (has_float_mask) {
-                sel = floating & float_mask[p];
+                sel = cand & float_mask[p];
             } else {
-                sel = floating;
+                sel = cand;
                 if (p == 0u && adc_mask) sel &= ~GPIO1_ADC_MASK;
             }
         }
@@ -715,12 +719,12 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
     uint32_t float_saved[4][32];
     uint32_t float_pu_mask[4] = { 0u, 0u, 0u, 0u };
     int float_pu_applied = 0;
-    if (flags & (PROBE_FLAG_PULL_SCAN | PROBE_FLAG_FLOAT_PULLUP)) {
+    if (flags & (PROBE_FLAG_PULL_SCAN | PROBE_FLAG_FLOAT_PULLUP | PROBE_FLAG_PULL_LO_PULLUP)) {
         uint32_t phi[4], plo[4];
-        int do_float = (flags & PROBE_FLAG_FLOAT_PULLUP) != 0u;
-        scan_pad_pulls(m, r->cpu_hz, phi, plo, do_float, do_float ? float_mask : 0, adc_mask,
-                       do_float ? float_saved : 0, do_float ? float_pu_mask : 0);
-        float_pu_applied = do_float;
+        uint32_t pu_flags = flags & (PROBE_FLAG_FLOAT_PULLUP | PROBE_FLAG_PULL_LO_PULLUP);
+        scan_pad_pulls(m, r->cpu_hz, phi, plo, pu_flags, pu_flags ? float_mask : 0, adc_mask,
+                       pu_flags ? float_saved : 0, pu_flags ? float_pu_mask : 0);
+        float_pu_applied = (pu_flags != 0u);
         for (uint32_t p = 0; p < 4u; p++) {
             r->pull_hi[p] = phi[p];
             r->pull_lo[p] = plo[p];
@@ -743,7 +747,7 @@ static void listen(uint32_t window_ms, const uint32_t watch[4], uint32_t adc_mas
 
     /* Let floating / pulled-up pads (e.g. LPI2C1_ALT SD_B1_04/05) recharge before sampling init[]. */
     if (flags & (PROBE_FLAG_I2C_SCAN | PROBE_FLAG_I2C_PEEK | PROBE_FLAG_PULL_SCAN |
-                 PROBE_FLAG_FLOAT_PULLUP | PROBE_FLAG_NET_SCAN)) {
+                 PROBE_FLAG_FLOAT_PULLUP | PROBE_FLAG_PULL_LO_PULLUP | PROBE_FLAG_NET_SCAN)) {
         delay_cycles(r->cpu_hz / 333u); /* 3 ms */
     }
 
@@ -1037,7 +1041,7 @@ static void rail_find(const uint32_t watch[4], uint32_t adc_mask,
 
     /* Baseline pull classification. */
     uint32_t phi[4], plo[4];
-    scan_pad_pulls(m, r->cpu_hz, phi, plo, 0, 0, adc_mask, 0, 0);
+    scan_pad_pulls(m, r->cpu_hz, phi, plo, 0u, 0, adc_mask, 0, 0);
     for (uint32_t p = 0; p < 4u; p++) {
         r->pull_hi[p] = phi[p];
         r->pull_lo[p] = plo[p];

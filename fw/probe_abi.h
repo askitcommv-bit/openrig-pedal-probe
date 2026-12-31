@@ -12,7 +12,7 @@
 #include <stddef.h>
 
 #define PROBE_ABI          6u
-#define PROBE_FW_VERSION   0x00000306u /* 0.3.6 */
+#define PROBE_FW_VERSION   0x00000307u /* 0.3.7 */
 
 /* Where things live. The image runs from DTCM like the ToneX One probes did; the control block,
  * results and log sit in OCRAM2 above 0x2022_0000, which the boot ROM leaves alone in SDP mode. */
@@ -36,6 +36,7 @@
 #define PROBE_FLAG_I2C_PEEK     (1u << 3) /* read-only 16-byte raw I2C pre/post snapshots on non-EEPROM ACKs */
 #define PROBE_FLAG_NET_SCAN       (1u << 4) /* input-only 22k pull-down strength + net-coupling matrix */
 #define PROBE_FLAG_RAIL_NO_RESET  (1u << 5) /* MODE_RAIL: skip Phase 2 active-LOW pulls on pulled-HIGH pins */
+#define PROBE_FLAG_PULL_LO_PULLUP (1u << 6) /* apply weak 47k PU to pull-down / NC-to-GND pads while listening (rail_mask!=0 selects subset) */
 
 /* status bits */
 #define PROBE_ST_BAD_CTRL     (1u << 0)
@@ -108,7 +109,7 @@ typedef struct {
     uint32_t drive_hi[4]; /* reference profiles only: known rail enables driven high first */
     uint32_t seq;         /* the app's step number, echoed back */
     uint32_t flags;       /* PROBE_FLAG_* bitmask */
-    uint32_t rail_mask[4];/* MODE_RAIL: candidate mask; MODE_LISTEN+FLAG_FLOAT_PULLUP: optional pull-up mask */
+    uint32_t rail_mask[4];/* MODE_RAIL: candidate mask; MODE_LISTEN+FLAG_*_PULLUP: optional pull-up mask */
     uint32_t rsv[3];
 } probe_ctrl_t;
 _Static_assert(sizeof(probe_ctrl_t) == 88u, "probe_ctrl_t layout");
